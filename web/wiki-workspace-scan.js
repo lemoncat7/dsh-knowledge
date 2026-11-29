@@ -9,20 +9,25 @@ const CHANGE_EXAMPLES = 3
  * state and the busy wrapper come from the workspace context.
  */
 export function createScanBlock(context) {
-  const { element, actionButton, badge, state, url, call, run } = context
+  const { element, actionButton, badge, state, url, call, run, formatBytes } = context
   // Scope remains a backend compatibility policy, not a manual setup task.
-  const pythonSelect = element('select', { class: 'select', 'aria-label': 'Python 解释器' })
+  const pythonSelect = element('select', { class: 'select', id: 'wiki-python-select', 'aria-label': 'Python 解释器' })
   const pythonNote = element('p', { class: 'wiki-hint' })
-  const providerSelect = element('select', { class: 'select', 'aria-label': '模型 provider' })
-  const modelSelect = element('select', { class: 'select', 'aria-label': '模型' })
+  const providerSelect = element('select', { class: 'select', id: 'wiki-provider-select', 'aria-label': '模型 provider' })
+  const modelSelect = element('select', { class: 'select', id: 'wiki-model-select', 'aria-label': '模型' })
   const consentToggle = element('input', { type: 'checkbox' })
   const previewNote = element('p', { class: 'wiki-hint' })
   const previewList = element('div', { class: 'wiki-list' })
   let processButton
   let processBlockedNote
-  let previewCount = 0
-  // Folders that declared "no archive": only the confirmation wording depends on them.
-  let pendingStandaloneFolders = 0
+  /**
+   * The scan preview is a session, not a count: it belongs to exactly one library and one scan
+   * generation, so a switch, a rescan, a started batch or a finished batch can invalidate it.
+   */
+  let reviewSession = { kbId: '', generation: -1, scannedAt: '', state: 'idle', freshCount: 0, groups: null }
+  // A visible label next to each control: an aria-label alone is invisible to a sighted operator.
+  const fieldColumn = (label, id, control) => element('div', { class: 'wiki-column' },
+    element('label', { for: id }, label), control)
   const changeHead = element('div', { class: 'wiki-row wiki-change-head' })
   const changeBadge = badge('检查中…')
   changeHead.append(element('h2', {}, '资料变化'), changeBadge)
@@ -37,11 +42,19 @@ export function createScanBlock(context) {
       reviewButton = actionButton('查看并处理', () => void run(previewChanges), 'ghost small', { hidden: true })))
   changeSection.hidden = true
 
+  /**
+   * A short option value; the full executable path only lives in the option title.
+   * The provider reports path/version/ok only — no source field — so this deliberately
+   * does not claim the interpreter is the system one: a venv would read the same way.
+   */
+  function pythonOptionLabel(candidate) {
+    return `${candidate.version || '未知版本'}${candidate.ok ? '' : '（缺依赖）'}`
+  }
+
   async function loadPython() {
     const data = await call(url('python'))
     pythonSelect.replaceChildren(...(data.candidates.length
-      ? data.candidates.map(candidate => element('option', { value: candidate.path },
-        `${candidate.path}${candidate.version ? ` · ${candidate.version}` : ''}${candidate.ok ? '' : '（缺依赖）'}`))
+      ? data.candidates.map(candidate => element('option', { value: candidate.path, title: candidate.path }, pythonOptionLabel(candidate)))
       : [element('option', { value: '' }, '未检测到 Python')]))
     const best = data.candidates.find(candidate => candidate.ok) ?? data.candidates[0]
     if (best) pythonSelect.value = best.path
@@ -54,12 +67,12 @@ export function createScanBlock(context) {
     const data = await call(url('models'))
     const providers = data.providers ?? []
     providerSelect.replaceChildren(...(providers.length
-      ? providers.map(item => element('option', { value: item.provider }, item.name))
+      ? providers.map(item => element('option', { value: item.provider }, item.name || item.provider))
       : [element('option', { value: '' }, '未检测到可用模型渠道')]))
     const fill = () => {
       const provider = providers.find(item => item.provider === providerSelect.value)
       modelSelect.replaceChildren(...(provider?.models.length
-        ? provider.models.map(model => element('option', { value: model.id }, model.name))
+        ? provider.models.map(model => element('option', { value: model.id }, model.name || model.id))
         : [element('option', { value: '' }, '该渠道没有返回模型')]))
     }
     providerSelect.onchange = fill
@@ -95,7 +108,7 @@ export function createScanBlock(context) {
         entry.folder ? badge('文件夹投递 · ' + entry.folder, 'accent') : null,
         kind === 'skipped'
           ? element('span', { class: 'muted' }, entry.reason ?? '未处理')
-          : (kind !== 'missing' && entry.size ? element('span', { class: 'muted' }, Math.round(entry.size / 1024) + ' KB') : null)))
+          : (kind !== 'missing' && entry.size ? element('span', { class: 'muted' }, formatBytes(entry.size)) : null)))
     }
     if (entries.length > CHANGE_EXAMPLES) group.append(element('p', { class: 'wiki-hint' }, `还有 ${entries.length - CHANGE_EXAMPLES} 个未列出。`))
     return group
@@ -203,7 +216,7 @@ export function createScanBlock(context) {
       previewList.append(element('p', { class: 'wiki-preview-group' }, `根层文件（${rootFiles.length} 个待处理）`))
       for (const file of rootFiles) {
         previewList.append(element('div', { class: 'wiki-row' },
-          element('span', {}, file.name), element('span', { class: 'muted' }, Math.round(file.size / 1024) + ' KB')))
+          element('span', {}, file.name), element('span', { class: 'muted' }, formatBytes(file.size))))
       }
     }
     if (standaloneList.length) {
@@ -218,7 +231,7 @@ export function createScanBlock(context) {
           element('span', { class: 'muted' }, `共 ${group.total} 个文件`)))
         for (const file of group.pending) previewList.append(element('div', { class: 'wiki-row wiki-row-detail' },
           element('span', { class: 'wiki-path', title: file.relPath ?? file.name }, file.relPath ?? file.name),
-          element('span', { class: 'muted' }, Math.round(file.size / 1024) + ' KB')))
+          element('span', { class: 'muted' }, formatBytes(file.size))))
       }
     }
     if (deliveryList.length) {
@@ -231,7 +244,7 @@ export function createScanBlock(context) {
           element('span', { class: 'muted' }, `共 ${group.total} 个文件`)))
         for (const file of group.pending) previewList.append(element('div', { class: 'wiki-row wiki-row-detail' },
           element('span', { class: 'wiki-path', title: file.relPath ?? file.name }, file.relPath ?? file.name),
-          element('span', { class: 'muted' }, Math.round(file.size / 1024) + ' KB')))
+          element('span', { class: 'muted' }, formatBytes(file.size))))
       }
     }
     if (blocked.length) {
@@ -239,7 +252,7 @@ export function createScanBlock(context) {
       previewList.append(element('p', { class: 'wiki-preview-group' }, `因过大未处理（${blocked.length} 个文件）`))
       for (const file of blocked) previewList.append(element('div', { class: 'wiki-row wiki-row-detail' },
         element('span', { class: 'wiki-path', title: file.relPath ?? file.name }, file.relPath ?? file.name),
-        element('span', { class: 'muted' }, `${Math.round(file.size / 1024 / 1024)} MB · ${file.reason ?? '未处理'}`)))
+        element('span', { class: 'muted' }, `${formatBytes(file.size)} · ${file.reason ?? '未处理'}`)))
     }
     return {
       fresh, rootPending: rootFiles.length,
@@ -268,7 +281,8 @@ export function createScanBlock(context) {
 
   /** One read-only scan preview shared by the scan button and the source-change entry point. */
   async function startScan() {
-    context.activity.textContent = '正在检查目录与已有页面，只读取，不移动文件…'
+    // An explicit rescan replaces the previous preview: nothing of it may stay actionable.
+    invalidateReview({ nextState: 'idle' })
     const result = await call(url('scan'), { method: 'POST', body: {} })
     context.renderConnection(result.connection)
     const total = renderScanPreview(result.files, result.folders, result.skipped, result.standaloneFolders)
@@ -278,10 +292,19 @@ export function createScanBlock(context) {
       : total.blocked
         ? `没有待处理原件（跳过 ${totals.skipped} 个已处理）；另有 ${total.blocked} 个文件因过大未处理（见下方说明）。根层文件与根层文件夹都会扫描，已归档的分类目录不重复处理。`
         : `没有待处理原件（跳过 ${totals.skipped} 个已处理）。根层文件与根层文件夹都会扫描，已归档的分类目录不重复处理。`
-    previewCount = total.fresh.length
-    pendingStandaloneFolders = total.standaloneFolderCount
+    reviewSession = {
+      kbId: state.kbId,
+      generation: context.currentGeneration(),
+      scannedAt: result.scannedAt ?? new Date().toISOString(),
+      state: 'fresh',
+      freshCount: total.fresh.length,
+      groups: {
+        root: total.rootPending, standalone: total.standalonePending, delivery: total.folderPending,
+        deliveryFolders: total.folderCount, standaloneFolders: total.standaloneFolderCount, blocked: total.blocked,
+      },
+    }
     processButton.hidden = !total.fresh.length
-    applyProcessingGuard()
+    canProcess()
     await context.loadJobs()
     return total.fresh.length ? `发现 ${total.fresh.length} 个原件，等待你确认处理` : '没有待处理原件'
   }
@@ -302,17 +325,41 @@ export function createScanBlock(context) {
   async function refreshElsewhere() {
     const local = state.jobs.some(job => job.state === 'running')
     state.blocked = local ? undefined : await findElsewhereRunning()
-    applyProcessingGuard()
+    canProcess()
   }
 
-  /** Keep the processing button honest: no preview, no consent or another busy library all disable it. */
-  function applyProcessingGuard() {
+  /**
+   * A preview belongs to one library and one scan generation. Switching libraries, rescanning,
+   * starting a batch or finishing one drops it, so stale rows are never confirmable elsewhere.
+   */
+  function invalidateReview({ nextState = 'stale', silent = false, refreshChanges = false } = {}) {
+    reviewSession = { kbId: state.kbId, generation: context.currentGeneration(), scannedAt: '', state: nextState, freshCount: 0, groups: null }
+    if (!silent) {
+      previewList.replaceChildren()
+      previewNote.textContent = nextState === 'stale'
+        ? '上一次的预览已失效：资料可能已经变化，请重新「扫描更新」后再处理。'
+        : ''
+      if (processButton) { processButton.hidden = true; processButton.disabled = true }
+      canProcess()
+    }
+    // A finished batch changed the source tree, so the change overview is refreshed exactly once.
+    if (refreshChanges) void loadChanges({ quiet: true }).catch(() => {})
+  }
+
+  /** The button is honest: a fresh preview, the consent and no busy run are all required. */
+  function canProcess() {
     const blocked = state.blocked
     if (processBlockedNote) {
       processBlockedNote.hidden = !blocked
       processBlockedNote.textContent = blocked ? `${blocked.message}；那边完成后点「刷新任务」即可继续。` : ''
     }
-    if (processButton) processButton.disabled = !previewCount || !consentToggle.checked || Boolean(blocked)
+    const fresh = reviewSession.state === 'fresh'
+      && reviewSession.kbId === state.kbId
+      && reviewSession.generation === context.currentGeneration()
+      && reviewSession.freshCount > 0
+    const allowed = fresh && !blocked && !state.runningJobId && consentToggle.checked
+    if (processButton) processButton.disabled = !allowed
+    return allowed
   }
 
   /** The library switch keeps the current consent choice out of the next library. */
@@ -321,7 +368,10 @@ export function createScanBlock(context) {
   const dailySection = element('section', { class: 'wiki-section' },
     element('h2', {}, '扫描更新'),
     element('p', { class: 'wiki-section-note' }, '根层文件与根层新增文件夹里的资料都会扫描；已归档的分类目录不重复处理。模型只返回结构化候选，由宿主写入文件。'),
-    element('div', { class: 'wiki-grid' }, pythonSelect, providerSelect, modelSelect),
+    element('div', { class: 'wiki-grid' },
+      fieldColumn('解释器', 'wiki-python-select', pythonSelect),
+      fieldColumn('渠道', 'wiki-provider-select', providerSelect),
+      fieldColumn('模型', 'wiki-model-select', modelSelect)),
     pythonNote,
     element('label', { class: 'check-option' }, consentToggle, element('span', {}, '允许把本批资料发送给所选模型', element('small', {}, '分类只看受限预览，蒸馏只看抽取后的正文'))),
     element('div', { class: 'wiki-actions' },
@@ -331,11 +381,10 @@ export function createScanBlock(context) {
         if (!pythonSelect.value) throw new Error('未检测到 Python，请先安装或重新检测')
         if (!providerSelect.value || !modelSelect.value) throw new Error('请选择模型渠道与模型')
         // The wording only changes when a folder declared "no archive"; otherwise it stays as it was.
-        const ask = pendingStandaloneFolders
+        const ask = reviewSession.groups?.standaloneFolders
           ? '将处理待处理原件：普通原件移动到分类子目录并调用所选模型抽取与蒸馏；不归档文件夹原位抽取与蒸馏，不移动或复制；只登记类型（视频/安装包等）只写回执、原件原地保留。继续？'
           : '将处理待处理原件：可抽取资料移动到分类子目录并调用所选模型抽取与蒸馏；只登记类型（视频/安装包等）只写回执、原件原地保留。继续？'
         if (!window.confirm(ask)) return
-        context.activity.textContent = '正在启动处理任务…'
         let job
         try {
           job = await call(url('process'), { method: 'POST', body: {
@@ -343,9 +392,11 @@ export function createScanBlock(context) {
           } })
         } catch (error) {
           const failure = context.jobFailure(error)
-          if (failure.code === 'WIKI_JOB_RUNNING_ELSEWHERE') { state.blocked = context.elsewhereInfo(error); applyProcessingGuard() }
+          if (failure.code === 'WIKI_JOB_RUNNING_ELSEWHERE') { state.blocked = context.elsewhereInfo(error); canProcess() }
           throw new Error(failure.message)
         }
+        // The batch is starting: the preview that authorised it is spent.
+        invalidateReview({ nextState: 'stale' })
         await context.loadJobs()
         return `已开始处理 ${job.items.length} 个文件，可在上方停止`
       }), 'small', { disabled: true, hidden: true }),
@@ -359,11 +410,10 @@ export function createScanBlock(context) {
       actionButton('重新检测 Python', () => void run(async () => { await loadPython(); return '已重新检测' }), 'ghost small'),
       actionButton('刷新任务', () => void run(async () => { await context.loadJobs(); return '任务状态已刷新' }), 'ghost small'),
       context.jobs.dismissFinishedButton),
-    context.jobs.runBar, context.activity,
-    processBlockedNote = element('p', { class: 'wiki-hint wiki-process-blocked', role: 'status', hidden: true }),
+    processBlockedNote = element('p', { class: 'wiki-hint wiki-process-blocked', hidden: true }),
     previewNote, previewList, context.jobs.jobList)
 
-  consentToggle.addEventListener('change', applyProcessingGuard)
+  consentToggle.addEventListener('change', canProcess)
 
-  return { changeSection, dailySection, loadPython, loadModels, loadChanges, startScan, applyProcessingGuard, refreshElsewhere, resetConsent }
+  return { changeSection, dailySection, loadPython, loadModels, loadChanges, startScan, canProcess, invalidateReview, refreshElsewhere, resetConsent }
 }

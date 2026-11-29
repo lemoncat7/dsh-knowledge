@@ -29,7 +29,7 @@ const REJECTION_SUFFIX = '，因此未登记、不可检索；原文件未被改
  */
 export function createConnectionBlock(context) {
   const { element, actionButton, badge, interfaceIcon, openModal, bases, state, url, call, run } = context
-  const connectionView = element('div', { class: 'wiki-connection', role: 'status' })
+  const connectionView = element('div', { class: 'wiki-connection' })
   const baseSelect = element('select', { class: 'select', 'aria-label': '选择知识库' }, bases.map(b => element('option', { value: b.id }, b.name)))
   const sourceInput = element('input', { class: 'input', placeholder: '源文件夹（新原件放在这里）', 'aria-label': '源文件夹' })
   const workspaceInput = element('input', { class: 'input', placeholder: 'Wiki 成文文件夹（直接选择 wiki）', 'aria-label': 'Wiki 文件夹' })

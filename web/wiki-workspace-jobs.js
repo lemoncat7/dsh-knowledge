@@ -64,7 +64,7 @@ export function createJobsBlock(context) {
     } catch (error) {
       const failure = jobFailure(error)
       if (failure.code === 'WIKI_JOB_NOT_FOUND') await loadJobs()
-      if (failure.code === 'WIKI_JOB_RUNNING_ELSEWHERE') { state.blocked = elsewhereInfo(error); context.applyProcessingGuard() }
+      if (failure.code === 'WIKI_JOB_RUNNING_ELSEWHERE') { state.blocked = elsewhereInfo(error); context.canProcess() }
       throw Object.assign(new Error(failure.message), { jobCode: failure.code })
     }
   }
@@ -79,7 +79,8 @@ export function createJobsBlock(context) {
     }
     drawJobs(state.jobs)
     scheduleProgress(state.jobs)
-    context.activity.textContent = '任务已取消，可点移除清理'
+    // A cancelled batch is a finished batch: the preview it authorised no longer applies.
+    context.invalidateReview?.({ nextState: 'stale', refreshChanges: true })
     return '任务已取消，可点移除清理'
   }
 
@@ -127,6 +128,9 @@ export function createJobsBlock(context) {
   }
 
   function drawJobs(jobs) {
+    // A batch that was running and is now done/failed/cancelled invalidates the scan preview once.
+    const runningBefore = new Set((state.jobs ?? []).filter(job => job.state === 'running').map(job => job.id))
+    const settled = jobs.some(job => runningBefore.has(job.id) && ['done', 'failed', 'cancelled'].includes(job.state))
     // Local list: cancel/dismiss update the card in place instead of reloading the whole page.
     state.jobs = jobs
     const active = jobs.find(job => job.state === 'running')
@@ -152,7 +156,7 @@ export function createJobsBlock(context) {
         element('span', { class: 'muted' }, job.discovery ? `发现 ${job.discovery.found} 个，跳过 ${job.discovery.duplicates} 个已处理` : ''),
         actionButton('刷新', () => void run(loadJobs), 'ghost small'),
         ...actions)
-      const progress = element('p', { class: job.state === 'running' ? 'wiki-progress is-running' : 'wiki-progress', 'aria-live': 'polite' }, stageSummary(job))
+      const progress = element('p', { class: job.state === 'running' ? 'wiki-progress is-running' : 'wiki-progress' }, stageSummary(job))
       const detail = element('div', { class: 'wiki-job-items' })
       for (const item of job.items) {
         // A refused external-edit conflict must never read as if the page had been written.
@@ -187,6 +191,7 @@ export function createJobsBlock(context) {
       }
       jobList.append(element('div', { class: 'wiki-card' }, head, progress, detail))
     }
+    if (settled) context.invalidateReview?.({ nextState: 'stale', refreshChanges: true })
   }
 
   async function loadJobs(options = {}) {

@@ -8,9 +8,11 @@ const RAW_PAGE = 100
  * buffer is only reachable from this panel.
  */
 export function createAdvancedBlock(context) {
-  const { element, actionButton, badge, state, url, call, run } = context
+  const { element, actionButton, badge, state, url, call, run, formatBytes } = context
   const pageList = element('div', { class: 'wiki-list' })
   const rawList = element('div', { class: 'wiki-list wiki-raw-list' })
+  // Read-only diagnostic output owns its own container; the connection line is never rewritten.
+  const diagnostics = element('div', { class: 'wiki-list' })
   const rawView = element('pre', { class: 'wiki-pre', hidden: true })
   const rawSummary = element('summary', {}, 'raw 产物（只读）· 展开后加载')
   const rawFilter = element('input', { class: 'input', type: 'search', placeholder: '筛选 raw 文件名', 'aria-label': '筛选 raw 文件' })
@@ -97,7 +99,7 @@ export function createAdvancedBlock(context) {
     for (const entry of shown) {
       rawList.append(element('div', { class: 'wiki-row' },
         actionButton(entry.path, () => void run(() => showRaw(entry.path)), 'ghost small'),
-        element('span', { class: 'muted' }, `${Math.round(entry.bytes / 1024)} KB`)))
+        element('span', { class: 'muted' }, formatBytes(entry.bytes))))
     }
   }
 
@@ -165,11 +167,15 @@ export function createAdvancedBlock(context) {
   advancedDetails.append(element('div', { class: 'wiki-actions' },
     actionButton('只读检查', () => void run(async () => {
       const items = await call(url('inspect'))
-      context.connectionView.replaceChildren(...items.map(item => element('p', { class: 'wiki-hint' }, item.relPath + ' · ' + (item.error || item.status))))
+      // Diagnostics get their own read-only container; the connection line stays untouched.
+      diagnostics.replaceChildren(...(items.length
+        ? items.map(item => element('p', { class: 'wiki-hint' }, item.relPath + ' · ' + (item.error || item.status)))
+        : [element('p', { class: 'wiki-hint' }, '检查完成：没有需要说明的问题。')]))
       return '检查完成；未修改文件'
     }), 'ghost small'),
     actionButton('重建索引', () => void run(async () => { await call(url('rebuild'), { method: 'POST', body: {} }); return '索引已重建' }), 'ghost small'),
-    actionButton('恢复中断提交', () => void run(async () => { await call(url('recover'), { method: 'POST', body: {} }); await context.reload(); return '恢复检查完成' }), 'ghost small')))
+    actionButton('恢复中断提交', () => void run(async () => { await call(url('recover'), { method: 'POST', body: {} }); await context.reload(); return '恢复检查完成' }), 'ghost small')),
+  diagnostics)
 
   /** The library switch drops the editor binding without touching the saved page. */
   function clearEditorBinding() {
