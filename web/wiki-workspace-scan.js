@@ -35,7 +35,7 @@ export function createScanBlock(context) {
   const changeStamp = element('p', { class: 'wiki-hint' })
   const changeList = element('div', { class: 'wiki-list wiki-changes' })
   let reviewButton
-  const changeSection = element('section', { class: 'wiki-section wiki-change-section' },
+  const changeSection = element('section', { class: 'wiki-section wiki-panel wiki-change-section' },
     changeHead, changeNote, changeStamp, changeList,
     element('div', { class: 'wiki-actions' },
       actionButton('立即检查', () => void run(inspectChangesNow), 'small'),
@@ -365,7 +365,7 @@ export function createScanBlock(context) {
   /** The library switch keeps the current consent choice out of the next library. */
   function resetConsent() { consentToggle.checked = false }
 
-  const dailySection = element('section', { class: 'wiki-section' },
+  const dailySection = element('section', { class: 'wiki-section wiki-panel' },
     element('h2', {}, '扫描更新'),
     element('p', { class: 'wiki-section-note' }, '根层文件与根层新增文件夹里的资料都会扫描；已归档的分类目录不重复处理。模型只返回结构化候选，由宿主写入文件。'),
     element('div', { class: 'wiki-grid' },

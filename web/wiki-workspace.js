@@ -131,15 +131,41 @@ export function createWikiWorkspace({ api, element, actionButton, badge, interfa
     void run(reload)
   })
 
+  // The drawer holds the page list, the raw viewer, the editor and the diagnostics, so the
+  // everyday ingest flow keeps one entry point instead of a stack of always-open panels.
+  let drawerOpen = false
+  const drawerToggle = actionButton('页面与诊断', () => setDrawer(!drawerOpen), 'ghost small', { 'aria-expanded': 'false', 'aria-controls': 'wiki-drawer' })
+  const drawer = element('aside', { id: 'wiki-drawer', class: 'wiki-drawer', hidden: true, 'aria-label': '页面与诊断' },
+    element('div', { class: 'wiki-drawer-head' },
+      element('strong', { class: 'wiki-drawer-title' }, '页面与诊断'),
+      actionButton('关闭', () => setDrawer(false), 'ghost small')),
+    advanced.details)
+
+  function setDrawer(open) {
+    drawerOpen = open
+    drawer.hidden = !open
+    drawerToggle.setAttribute('aria-expanded', open ? 'true' : 'false')
+    if (open) advanced.details.open = true
+  }
+  drawer.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && drawerOpen) { setDrawer(false); drawerToggle.focus?.() }
+  })
+
+  const head = element('header', { class: 'wiki-head' },
+    element('h1', { class: 'wiki-title' }, 'Wiki 知识库'),
+    element('div', { class: 'wiki-head-base' }, connection.baseSelect),
+    element('div', { class: 'wiki-head-actions' }, drawerToggle))
+
   root.append(
+    head,
     connection.section,
-    // The running bar hangs off the root right under the connection line, so hiding a section
+    // The running bar hangs off the root right under the status band, so hiding a section
     // can never take it (and its stop control) away while a request or a batch is running.
     jobs.runBar,
     connection.settings,
     scan.changeSection,
     scan.dailySection,
-    advanced.details,
+    drawer,
     status)
 
   if (bases.length) { state.kbId = bases[0].id; connection.baseSelect.value = state.kbId }

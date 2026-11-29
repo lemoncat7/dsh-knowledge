@@ -154,10 +154,8 @@ export function createConnectionBlock(context) {
     if (value.error) connectionView.append(element('p', { class: 'wiki-error' }, value.error))
   }
 
-  const section = element('section', { class: 'wiki-section' },
-    element('h2', {}, '知识库'),
-    element('div', { class: 'wiki-toolbar' }, baseSelect),
-    connectionView)
+  // The library picker moved to the workspace head; this section is the connection status line.
+  const section = element('section', { class: 'wiki-section wiki-status-area' }, connectionView)
 
   const settings = element('details', { class: 'wiki-details wiki-connect-settings' },
     element('summary', {}, '目录与接入设置'),

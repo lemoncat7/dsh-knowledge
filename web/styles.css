@@ -2390,3 +2390,33 @@ html,
 .wiki-runbar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border: 1px solid var(--panel-border); border-radius: var(--radius-control); background: var(--surface-pane); }
 .wiki-runbar span { flex: 1 1 240px; min-width: 0; font-size: 12px; color: var(--text); }
 .wiki-runbar[hidden] { display: none !important; }
+
+/* Wiki v3 视图：标题行 + 状态带 + 面板 + 「页面与诊断」抽屉。
+   几何与取值对齐设计稿（面板圆角 12、控件圆角 9、表格级留白），全部复用既有令牌。 */
+.wiki-head { display: flex; align-items: center; gap: 12px; min-width: 0; flex-wrap: wrap; }
+.wiki-title { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em; }
+.wiki-head-base { min-width: 0; flex: 0 1 auto; }
+.wiki-head-base .select { width: auto; min-width: 128px; max-width: 220px; }
+.wiki-head-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+
+.wiki-status-area { gap: 0; padding: 11px 14px; border: 1px solid var(--panel-border); border-radius: var(--radius-panel); background: var(--material-panel); }
+.wiki-status-area .wiki-connection { display: grid; gap: 4px; font-size: 12px; line-height: 1.55; }
+.wiki-status-area .wiki-connection strong { font-size: 13px; }
+
+.wiki-panel { gap: 10px; padding: 15px 17px; border: 1px solid var(--panel-border); border-radius: var(--radius-panel); background: var(--material-panel); box-shadow: var(--shadow-control); }
+
+.wiki-drawer { display: grid; gap: 12px; min-width: 0; padding: 15px 17px; border: 1px solid var(--panel-border); border-radius: var(--radius-panel); background: var(--menu-surface-solid); box-shadow: var(--shadow-control); }
+.wiki-drawer[hidden] { display: none !important; }
+.wiki-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--separator); }
+.wiki-drawer-title { font-size: 14px; }
+
+@media (max-width: 1120px) {
+  .wiki-head-actions { margin-left: 0; width: 100%; }
+  .wiki-panel, .wiki-drawer, .wiki-status-area { padding-inline: 13px; }
+}
+
+/* Full-width relative fallback: the list must text-wrap instead of being cut off. */
+@media (max-width: 700px) { .wiki-chip { padding: 2px 7px; } }
+@media (prefers-reduced-transparency: reduce), (pointer: coarse), (max-width: 760px) {
+  .wiki-drawer { background: var(--menu-surface-solid); }
+}
