@@ -43,8 +43,11 @@ function fixture(t, {configured=true, confirm=false, gate, jobs, connection, sca
  throw Error("unhandled "+path)};
  const workspace=createWikiWorkspace({api,element,actionButton,badge:label=>element("span",{},label),interfaceIcon:()=>element("svg"),openModal:()=>{},bases:[{id:"A",name:"A"},{id:"B",name:"B"}]});
  const nodes=()=>all(workspace.root),button=label=>nodes().find(n=>n.tag==="button"&&text(n)===label);
+ // The ingest actions carry their own copy: the process label names the count it will act on.
+ const process=()=>nodes().find(n=>n.tag==="button"&&/^核对并处理/.test(text(n)));
+ const stopWaiting=()=>nodes().find(n=>n.tag==="button"&&text(n)==="停止等待");
  const openAdvanced=async()=>{const d=nodes().find(n=>n.tag==="details"&&String(n.attrs.class||"").includes("wiki-advanced"));if(!d)return;d.open=true;d.listeners.toggle&&d.listeners.toggle();await pending()};
- return{...workspace,calls,confirms,nodes,button,openAdvanced};
+ return{...workspace,calls,confirms,nodes,button,process,stopWaiting,openAdvanced};
 }
 test("task list is attached and unconfigured libraries make no configured-only requests",async t=>{
  const f=fixture(t);await pending();assert.ok(f.nodes().some(n=>n.tag==="strong"&&text(n)==="任务 job-1"));
@@ -99,7 +102,7 @@ test("a running job shows discovery counts, per-stage progress and refreshes its
 })
 
 test("onboarding shows one connection action instead of a separate legacy import section",async t=>{const f=fixture(t,{configured:false});await pending();assert.ok(f.button("接入知识库"));assert.equal(f.button("登记已有 Wiki"),undefined);assert.ok(f.nodes().some(n=>n.tag==="h2"&&text(n)==="接入知识库"));});
-test("ready and partial connection show real outcomes and daily update action",async t=>{const f=fixture(t,{connection:{state:"partial",layout:{pageDir:"w/wiki"},report:{registered:3,existing:2,rejected:1,items:[{relPath:"bad.md",status:"invalid",error:"格式错误"}]}}});await pending();assert.ok(f.button("扫描更新"));assert.ok(f.nodes().some(n=>text(n).includes("部分接入")));assert.ok(f.nodes().some(n=>text(n).includes("bad.md")));});
+test("ready and partial connection show real outcomes and daily update action",async t=>{const f=fixture(t,{connection:{state:"partial",layout:{pageDir:"w/wiki"},report:{registered:3,existing:2,rejected:1,items:[{relPath:"bad.md",status:"invalid",error:"格式错误"}]}}});await pending();assert.ok(f.button("检查资料变化"));assert.ok(f.nodes().some(n=>text(n).includes("部分接入")));assert.ok(f.nodes().some(n=>text(n).includes("bad.md")));});
 
 test("disposing a workspace aborts pending reads and stops polling", async t=>{t.mock.timers.enable({apis:["setTimeout"]});const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};let reads=0;const f=fixture(t,{jobs:()=>{reads++;return[{id:"active",state:"running",items:[]}]}});await flush();f.dispose();t.mock.timers.tick(10000);await flush();assert.equal(reads,1);assert.ok(f.calls.every(c=>!c.signal||c.signal.aborted||c.signal instanceof AbortSignal));});
 
@@ -108,8 +111,8 @@ test("finished tasks expose linked results without implying all done items creat
 
 test("setup has only three directory fields and no project controls",async t=>{const f=fixture(t,{configured:false});await pending();assert.equal(f.nodes().find(n=>n.attrs["aria-label"]==="范围"),undefined);assert.equal(f.nodes().find(n=>n.attrs["aria-label"]==="项目编号"),undefined);assert.ok(f.nodes().find(n=>n.attrs["aria-label"]==="Wiki 文件夹"));assert.equal(f.nodes().filter(n=>n.tag==="button"&&text(n)==="选择目录").length,3);});
 
-test("scan only previews candidates and offers a separate confirmed processing action",async t=>{const f=fixture(t);await pending();await f.button("扫描更新").click();await pending();assert.ok(f.calls.some(c=>c.path.endsWith("/scan")));assert.ok(!f.calls.some(c=>c.path.endsWith("/process")),"scan must not start processing");assert.match(text(f.root),/发现 1 个待处理原件/);const start=f.button("开始处理");assert.ok(start);assert.equal(start.disabled,true,"needs model consent");const consent=f.nodes().filter(n=>n.tag==="input"&&n.attrs.type==="checkbox").at(-1);consent.checked=true;consent.listeners.change();assert.equal(start.disabled,false);});
-test("a running job always exposes a stop control that cancels it",async t=>{const f=fixture(t,{jobs:()=>[{id:"running-1",state:"running",items:[{id:"i",source:"a.docx",stage:"new"}]}]});await pending();const stop=f.button("停止");const bar=f.nodes().find(n=>String(n.attrs.class||"").includes("wiki-runbar"));assert.equal(bar.hidden,false,"stop bar visible while running");assert.ok(stop);await stop.click();await pending();const cancel=f.calls.find(c=>c.path.includes("/job/running-1"));assert.deepEqual(cancel.body,{action:"cancel"});f.dispose();});
+test("scan only previews candidates and offers a separate confirmed processing action",async t=>{const f=fixture(t);await pending();await f.button("检查资料变化").click();await pending();assert.ok(f.calls.some(c=>c.path.endsWith("/scan")));assert.ok(!f.calls.some(c=>c.path.endsWith("/process")),"scan must not start processing");assert.match(text(f.root),/发现 1 个待处理原件/);const start=f.process();assert.ok(start);assert.equal(start.disabled,true,"needs model consent");const consent=f.nodes().filter(n=>n.tag==="input"&&n.attrs.type==="checkbox").at(-1);consent.checked=true;consent.listeners.change();assert.equal(start.disabled,false);});
+test("a running job always exposes a stop control that cancels it",async t=>{const f=fixture(t,{jobs:()=>[{id:"running-1",state:"running",items:[{id:"i",source:"a.docx",stage:"new"}]}]});await pending();const stop=f.stopWaiting();const bar=f.nodes().find(n=>String(n.attrs.class||"").includes("wiki-runbar"));assert.equal(bar.hidden,false,"stop bar visible while running");assert.ok(stop);await stop.click();await pending();const cancel=f.calls.find(c=>c.path.includes("/job/running-1"));assert.deepEqual(cancel.body,{action:"cancel"});f.dispose();});
 
 // A bare "异常 38 篇" told the operator nothing: the count must carry meaning, grouped reasons and real paths.
 const rejectionReason = "front matter 解析失败，读不出标题与来源（YAML 解析错误 BLOCK_AS_IMPLICIT_KEY），因此未登记、不可检索；原文件未被改写";
@@ -164,7 +167,7 @@ test("scan preview separates root-level files from folder deliveries",async t=>{
    {name:"乙.pdf",size:1024,duplicate:false,folder:"外部投递",relPath:"子目录/乙.pdf"},
    {name:"旧.pdf",size:10,duplicate:true,folder:"外部投递",relPath:"旧.pdf"}],
   folders:[{name:"外部投递",count:3}]};
- const f=fixture(t,{scan});await pending();await f.button("扫描更新").click();await pending();
+ const f=fixture(t,{scan});await pending();await f.button("检查资料变化").click();await pending();
  const view=text(f.root);
  assert.match(view,/根层文件（1 个待处理）/);
  assert.ok(view.includes("根层.docx"),"root-level file is listed");
@@ -179,7 +182,7 @@ test("scan preview separates root-level files from folder deliveries",async t=>{
  assert.match(view,/已归档的分类目录不重复处理/,"the current scan semantics are stated");
  assert.ok(f.calls.some(c=>c.path.endsWith("/scan")));
  assert.ok(!f.calls.some(c=>c.path.endsWith("/process")),"scan still only previews");
- const start=f.button("开始处理");
+ const start=f.process();
  assert.ok(start,"the confirmed processing step is still offered");
  assert.equal(start.disabled,true,"needs model consent");
  assert.equal(start.hidden,false);
@@ -190,7 +193,7 @@ test("scan preview explains files that are too large instead of hiding them",asy
   files:[{name:"正常.docx",size:2048,duplicate:false}],
   folders:[],
   skipped:[{name:"超大扫描件.pdf",size:257*1024*1024,reason:"可抽取类型超过 256 MB 上限，未处理；请拆分或转换后再投递",folder:"外部投递",relPath:"超大扫描件.pdf"}]};
- const f=fixture(t,{scan});await pending();await f.button("扫描更新").click();await pending();
+ const f=fixture(t,{scan});await pending();await f.button("检查资料变化").click();await pending();
  const view=text(f.root);
  assert.match(view,/因过大未处理（1 个文件）/);
  assert.ok(view.includes("超大扫描件.pdf"),"the skipped file name is visible");
@@ -285,8 +288,8 @@ test("查看并处理 opens the scan preview without ever starting processing",a
  assert.ok(f.calls.some(c=>c.path.endsWith("/scan")),"the existing scan preview is reused");
  assert.ok(!f.calls.some(c=>c.path.endsWith("/process")),"the change area never starts the job");
  assert.match(text(f.root),/发现 1 个待处理原件/);
- assert.ok(text(f.root).includes("确认后再点「开始处理」"),"the operator is sent to the confirmed step");
- const start=f.button("开始处理");
+ assert.ok(text(f.root).includes("确认后再点「核对并处理」"),"the operator is sent to the confirmed step");
+ const start=f.process();
  assert.ok(start);
  assert.equal(start.disabled,true,"processing still needs model consent");
 });
@@ -393,7 +396,7 @@ test("the clear action stays hidden when nothing has finished",async t=>{
 test("stopping a job updates the card in place and never resumes it",async t=>{
  const f=fixture(t,{jobs:()=>[{id:"running-1",state:"running",items:[{id:"i",source:"a.docx",stage:"new",activity:"正在抽取"}]}]});
  await pending();
- await f.button("停止").click();await pending();
+ await f.stopWaiting().click();await pending();
  const cancel=f.calls.find(c=>c.path.includes("/job/running-1"));
  assert.deepEqual(cancel.body,{action:"cancel"});
  assert.match(text(f.root),/任务已取消，可点移除清理/,"the outcome is stated");
@@ -486,10 +489,10 @@ test("processing blocked by another library explains itself in Chinese",async t=
   models:{providers:[{provider:"p",name:"本地",models:[{id:"m",name:"模型"}]}],default:{provider:"p",model:"m"}},
   processError:{code:"WIKI_JOB_RUNNING_ELSEWHERE",message:"库 B 的任务 job-xyz789 正在处理，请等待完成或取消后再开始"}});
  await pending();
- await f.button("扫描更新").click();await pending();
+ await f.button("检查资料变化").click();await pending();
  const consent=f.nodes().filter(n=>n.tag==="input"&&n.attrs.type==="checkbox").at(-1);
  consent.checked=true;consent.listeners.change();
- await f.button("开始处理").click();await pending();
+ await f.process().click();await pending();
  assert.ok(f.calls.some(c=>c.path.endsWith("/process")),"the request reaches the host");
  const status=f.nodes().find(n=>String(n.attrs.class||"")==="wiki-status");
  assert.match(text(status),/另一个知识库正在处理，请先在那边完成或停止/);
@@ -498,7 +501,7 @@ test("processing blocked by another library explains itself in Chinese",async t=
  const note=f.nodes().find(n=>String(n.attrs.class||"").includes("wiki-process-blocked"));
  assert.equal(note.hidden,false,"the reason stays visible");
  assert.match(text(note),/另一个知识库正在处理/);
- assert.equal(f.button("开始处理").disabled,true,"processing stays disabled until that library is free");
+ assert.equal(f.process().disabled,true,"processing stays disabled until that library is free");
 });
 
 test("a busy other library disables processing before any click",async t=>{
@@ -511,15 +514,15 @@ test("a busy other library disables processing before any click",async t=>{
  assert.match(text(note),/另一个知识库正在处理，请先在那边完成或停止/);
  assert.match(text(note),/任务 elsewher/);
  assert.match(text(note),/刷新任务/,"the way out is named");
- await f.button("扫描更新").click();await pending();
+ await f.button("检查资料变化").click();await pending();
  const consent=f.nodes().filter(n=>n.tag==="input"&&n.attrs.type==="checkbox").at(-1);
  consent.checked=true;consent.listeners.change();
- assert.equal(f.button("开始处理").disabled,true,"the button is disabled even with consent and candidates");
+ assert.equal(f.process().disabled,true,"the button is disabled even with consent and candidates");
  assert.ok(!f.calls.some(c=>c.path.endsWith("/process")),"no doomed process call");
  running.length=0;
  await f.button("刷新任务").click();await pending();
  assert.equal(note.hidden,true,"the guard clears once the other library is free");
- assert.equal(f.button("开始处理").disabled,false,"processing becomes available again");
+ assert.equal(f.process().disabled,false,"processing becomes available again");
 });
 
 test("a vanished job record is explained and its stale card disappears",async t=>{
@@ -553,7 +556,7 @@ test("a standalone delivery is previewed apart and never counted as archived",as
   folders:[{name:"不归档资料",count:1},{name:"外部投递",count:1}],
   standaloneFolders:[{folder:"不归档资料",reason:"说明文件「说明.txt」包含「不拆分」"}]};
  const f=fixture(t,{scan,python:{candidates:[{path:"python.exe",version:"3.12",ok:true}],hint:""},
-  models:{providers:[{provider:"p",name:"本地",models:[{id:"m",name:"模型"}]}],default:{provider:"p",model:"m"}}});await pending();await f.button("扫描更新").click();await pending();
+  models:{providers:[{provider:"p",name:"本地",models:[{id:"m",name:"模型"}]}],default:{provider:"p",model:"m"}}});await pending();await f.button("检查资料变化").click();await pending();
  const view=text(f.root);
  assert.match(view,/不归档文件夹（原位提取/,"the standalone group has its own heading");
  assert.ok(view.includes("不归档资料"),"the folder name is shown");
@@ -564,8 +567,8 @@ test("a standalone delivery is previewed apart and never counted as archived",as
  assert.match(view,/发现 3 个待处理原件/,"standalone files count as pending work");
  const consent=f.nodes().filter(n=>n.tag==="input"&&n.attrs.type==="checkbox").at(-1);
  consent.checked=true;consent.listeners.change();
- assert.equal(f.button("开始处理").disabled,false,"standalone files are processable");
- await f.button("开始处理").click();await pending();
+ assert.equal(f.process().disabled,false,"standalone files are processable");
+ await f.process().click();await pending();
  assert.match(f.confirms.at(-1),/不归档文件夹原位抽取与蒸馏，不移动或复制/,"the confirmation says they stay in place");
 });
 

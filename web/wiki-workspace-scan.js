@@ -181,7 +181,7 @@ export function createScanBlock(context) {
   /** This entry only opens the existing two-step preview; starting the job stays a separate confirmation. */
   async function previewChanges() {
     const message = await startScan()
-    return `${message}；请在下方「扫描预览」核对，确认后再点「开始处理」`
+    return `${message}；请在下方核对预览，确认后再点「核对并处理」`
   }
 
   /**
@@ -304,6 +304,8 @@ export function createScanBlock(context) {
       },
     }
     processButton.hidden = !total.fresh.length
+    // The action names the count it will act on: the same number the preview showed.
+    processButton.textContent = `核对并处理 ${total.fresh.length} 项`
     canProcess()
     await context.loadJobs()
     return total.fresh.length ? `发现 ${total.fresh.length} 个原件，等待你确认处理` : '没有待处理原件'
@@ -337,7 +339,7 @@ export function createScanBlock(context) {
     if (!silent) {
       previewList.replaceChildren()
       previewNote.textContent = nextState === 'stale'
-        ? '上一次的预览已失效：资料可能已经变化，请重新「扫描更新」后再处理。'
+        ? '上一次的预览已失效：资料可能已经变化，请重新「检查资料变化」后再处理。'
         : ''
       if (processButton) { processButton.hidden = true; processButton.disabled = true }
       canProcess()
@@ -366,7 +368,7 @@ export function createScanBlock(context) {
   function resetConsent() { consentToggle.checked = false }
 
   const dailySection = element('section', { class: 'wiki-section wiki-panel' },
-    element('h2', {}, '扫描更新'),
+    element('h2', {}, '入库'),
     element('p', { class: 'wiki-section-note' }, '根层文件与根层新增文件夹里的资料都会扫描；已归档的分类目录不重复处理。模型只返回结构化候选，由宿主写入文件。'),
     element('div', { class: 'wiki-grid' },
       fieldColumn('解释器', 'wiki-python-select', pythonSelect),
@@ -375,8 +377,8 @@ export function createScanBlock(context) {
     pythonNote,
     element('label', { class: 'check-option' }, consentToggle, element('span', {}, '允许把本批资料发送给所选模型', element('small', {}, '分类只看受限预览，蒸馏只看抽取后的正文'))),
     element('div', { class: 'wiki-actions' },
-      actionButton('扫描更新', () => void run(startScan), 'small'),
-      processButton = actionButton('开始处理', () => void run(async () => {
+      actionButton('检查资料变化', () => void run(startScan), 'small'),
+      processButton = actionButton('核对并处理', () => void run(async () => {
         if (!consentToggle.checked) throw new Error('请先确认允许发送资料给模型')
         if (!pythonSelect.value) throw new Error('未检测到 Python，请先安装或重新检测')
         if (!providerSelect.value || !modelSelect.value) throw new Error('请选择模型渠道与模型')
@@ -398,7 +400,7 @@ export function createScanBlock(context) {
         // The batch is starting: the preview that authorised it is spent.
         invalidateReview({ nextState: 'stale' })
         await context.loadJobs()
-        return `已开始处理 ${job.items.length} 个文件，可在上方停止`
+        return `已开始处理 ${job.items.length} 个文件，可在上方停止等待`
       }), 'small', { disabled: true, hidden: true }),
       actionButton('安装缺失依赖', () => void run(async () => {
         if (!pythonSelect.value) throw new Error('未检测到 Python')

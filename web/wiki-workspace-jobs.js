@@ -16,7 +16,7 @@ export function createJobsBlock(context) {
   const jobList = element('div', { class: 'wiki-list' })
   const runBar = element('div', { class: 'wiki-runbar', hidden: true })
   const runText = element('span', {}, '')
-  const stopButton = actionButton('停止', () => void run(async () => {
+  const stopButton = actionButton('停止等待', () => void run(async () => {
     if (!state.runningJobId) return '当前没有正在运行的任务'
     return cancelJob(state.runningJobId)
   }), 'danger small')

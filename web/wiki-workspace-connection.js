@@ -2,7 +2,7 @@ import { createWikiDirectoryBrowser } from "./wiki-directory-browser.js"
 
 /**
  * 结构同步提醒：区段标记按旧 section() 辅助函数的形状内联在两处——
- * 本文件下文的 `section`（知识库区）与 wiki-workspace-scan.js 的 `dailySection`（扫描更新区）。
+ * 本文件下文的 `section`（知识库区）与 wiki-workspace-scan.js 的 `dailySection`（入库区）。
  * 两者都是 section.wiki-section + h2 +（说明 p）+ 内容，改这一层结构或说明文字时两处必须同步，
  * 否则两个区段的外观会漂移。t31 复核 F2：此处刻意保留内联，不再恢复公共辅助函数。
  */
@@ -148,7 +148,7 @@ export function createConnectionBlock(context) {
       connectionView.append(element('p', { class: 'wiki-hint' }, summary.join(' · ')))
       if (report.repaired) connectionView.append(element('p', { class: 'wiki-hint' },
         report.repaired + ' 篇旧页已按受限规则读取，并在清单里标记「需修复元数据」；文件未改动。'))
-      if (!(report.items ?? []).length) connectionView.append(element('p', { class: 'wiki-hint' }, '还没有页面，可添加原件后扫描更新。'))
+      if (!(report.items ?? []).length) connectionView.append(element('p', { class: 'wiki-hint' }, '还没有页面，可添加原件后检查资料变化。'))
       renderRejections(report)
     }
     if (value.error) connectionView.append(element('p', { class: 'wiki-error' }, value.error))
@@ -174,7 +174,7 @@ export function createConnectionBlock(context) {
             conversationEnabled: conversationToggle.checked,
           } })
           renderConnection(result); await context.reload()
-          return result.state === 'partial' ? '部分接入，请查看异常文件' : '接入完成，可投递原件后扫描更新'
+          return result.state === 'partial' ? '部分接入，请查看异常文件' : '接入完成，可投递原件后检查资料变化'
         } catch (error) {
           renderConnection(await call(url('connection')))
           throw error
