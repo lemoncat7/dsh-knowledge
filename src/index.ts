@@ -141,10 +141,11 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     managementProvider.wiki.ingest.modelFor = settings => createWikiModel(runtime, () => {
       if (connectionChanging || activeConnection.backend !== 'local') throw new Error('WIKI_CONNECTION_CHANGED')
       return { provider: settings.provider, model: settings.model }
-    })
+    }, resolved.wikiModelMaxTokens)
     managementProvider.wiki.ingest.distill = (kbId,item,settings,operationId,signal) => {
       const model = managementProvider.wiki.ingest.modelFor!(settings)
-      return createWikiDistiller(managementProvider.wiki, model)(kbId,item,settings,operationId,signal)
+      return createWikiDistiller(managementProvider.wiki, model,
+        { chunkMaxTokens: resolved.wikiModelMaxTokens, composeMaxTokens: resolved.wikiDistillMaxTokens })(kbId,item,settings,operationId,signal)
     }
   }
   // Read-only material change detection for connected local Wiki bases. Failures are logged, never thrown.

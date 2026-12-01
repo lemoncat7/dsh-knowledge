@@ -37,6 +37,7 @@
 - [ ] 反复扫描不重蒸；取消后不接纳旧结果；中断任务手动续跑。
 - [ ] 模型建议更新旧页直接写入（仅当页面 active 且 scope 与任务一致），写入前用当前字节哈希与清单复核；外部已改则报 WIKI_EXTERNAL_EDIT_CONFLICT 失败且原文不变，log.md 有「更新时间/页面/来源 sha」记录，不产生待审候选。
 - [ ] 已知边界：蒸馏更新只替换页面正文与 front matter，不改页面文件名/relPath；若模型给出新标题，index.md 中该页既有条目不会随之刷新（index 只追加新页，不重写既有行），需重建索引或人工修正。
+- [ ] 长文档蒸馏按预算分段成文：`notes` 合计 >12000 字符或单次成文被截断（`WIKI_MODEL_TRUNCATED`）时改走「大纲 + 逐节成文」（≤40 节、每节 ≤3000 字符），最终只写入 1 页且正文包含全部小节标题；短文档仍只调用 1 次成文；分节仍截断报 `WIKI_DISTILL_OUTPUT_TRUNCATED` 且零写入；`wikiModelMaxTokens`（默认 8192）用于分类与分块笔记，`wikiDistillMaxTokens`（默认 16384）用于成文。
 - [ ] 自动回写保持开启并跟随会话选择：未选择库时不召回、不写、不排队自动提取，界面统一「未选择知识库」；自动路径不按库类型分支（普通库与已接入库一致），普通库回写行为不变。
 - [ ] 命令写入 `conversation_save`：目标=会话选中的知识库（未选择拒绝、不回退项目默认库），需 conversationEnabled=true 且有直接写权限；固定新建 wiki/notes/<hash>.md，无 targetPageId、不覆盖既有页；同 session+turn+title+body 幂等；返回真实 entryId/pageId/relPath 与首段摘要；provenance 记录 sessionId/turn/（如有）sourcePath；失败返回明确原因码且界面不出现“Wiki/普通库”字样。
 - [ ] 会话内选择库：输入框旁「知识库」选择器默认不使用知识库；单选切换只保留一个生效会话挂载，切换在下一次回答生效；选择即授权本会话写入（writeMode=direct），命令写入仍需 conversationEnabled=true；未选择时不召回、不写、不排队自动提取，命令写入返回未选择原因；失败显示原因。

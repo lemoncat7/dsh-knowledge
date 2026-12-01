@@ -36,6 +36,13 @@
 - 模型建议替换现有页时直接写入（无待审候选）：范围与任务一致且当前字节哈希与清单一致时写入该页（version 递增、保留页面身份），并在 log.md 追加「更新时间/页面/来源 sha」审计行；外部已改导致哈希不符时整项失败（WIKI_EXTERNAL_EDIT_CONFLICT），绝不覆盖。
 - 已知边界：蒸馏更新只替换页面正文与 front matter，不改页面文件名/relPath；若模型给出新标题，index.md 中该页既有条目不会随之刷新（index 只追加新页，不重写既有行），需重建索引或人工修正。
 
+### 长文档蒸馏：输入分块与输出分段
+
+- 输入分块：原件按 24000 字符切块，每块单独调用模型提取事实笔记（`notes`），最多 180 块；单块原件直接用原文，不额外调用。
+- 输出分段：`notes` 合计字符超过 12000 时不再要求一次返回 `{title,body}`，而是先要一份小输出的大纲 `{title,sections:[{heading,outline:string[]}],tags,keywords,targetPageId?}`，再逐节生成正文（每节一次调用，只输出该节 Markdown 片段、不含标题行、≤3000 字符），最后拼成 `## heading\n\n<片段>`。节数上限 40，超出报 `WIKI_DISTILL_OUTLINE_TOO_LARGE`；短文档（`notes` ≤12000 字符）仍保持单次成文，不增加调用。
+- 截断行为：模型 `finish.reason.kind === 'max-tokens'` 时抛 `WIKI_MODEL_TRUNCATED`（消息保留 `WIKI_MODEL_INCOMPLETE:max-tokens` 便于诊断）；单次成文被截断会自动改走「大纲+分节」重试一次；分节仍截断则报 `WIKI_DISTILL_OUTPUT_TRUNCATED`，提示拆分原件或降低单页长度。分段成文只在全部小节成功后写入一次页面，重试与失败都不产生半成品或重复页；大纲缺失报 `WIKI_DISTILL_OUTLINE_INVALID`，单节正文为空或超过 3000 字符报 `WIKI_DISTILL_SECTION_INVALID`。
+- 输出预算（插件配置）：`wikiModelMaxTokens`（默认 8192，范围 1024–65536）用于资料分类与输入分块的事实笔记；`wikiDistillMaxTokens`（默认 16384，范围 1024–65536）用于大纲、逐节正文与单次成文。中文长文建议至少保持默认成文预算；调低会更容易触发分节，甚至报 `WIKI_DISTILL_OUTPUT_TRUNCATED`。
+
 ## 写入策略：选择库 + 自动按分类路由，命令只新建
 
 - **自动回写保持开启**：回答结束后的自动提取只使用**当前会话选中的库**（见下条），按分类路由正常写入；未选择库时不召回、不写、不排队自动提取，界面统一提示「未选择知识库」，不出现“未挂载可写知识库”这类像故障的提示。不按“库类型”分支——普通库与已接入 Wiki 库走同一条路径，内部实现区分不出现在界面或错误文案里。

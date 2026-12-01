@@ -28,6 +28,8 @@ export interface Config {
   autoRecallMinScore: number
   recallMaxChars: number
   wikiChangeCheckMinutes: number
+  wikiModelMaxTokens: number
+  wikiDistillMaxTokens: number
   trustedShareOrigins: string[]
 }
 
@@ -55,6 +57,8 @@ export const Config: Schema<Config> = Schema.object({
   autoRecallMinScore: Schema.number().min(0).max(1).default(0.2),
   recallMaxChars: Schema.number().min(500).max(20_000).default(5000),
   wikiChangeCheckMinutes: Schema.number().min(0).max(1440).default(15).description('资料变化检查间隔（分钟）；0 关闭。检查只读源文件夹与归档记录，不移动文件、不调用模型。'),
+  wikiModelMaxTokens: Schema.number().min(1024).max(65536).default(8192).description('Wiki 模型单次输出上限（token）：资料分类与输入分块的事实笔记使用该预算。'),
+  wikiDistillMaxTokens: Schema.number().min(1024).max(65536).default(16384).description('Wiki 成文输出上限（token）：大纲、逐节正文与单次成文使用该预算；长文档自动改为大纲+分节。'),
   trustedShareOrigins: Schema.array(Schema.string()).default([]).description('允许分享导入在指定的精确 Origin 上使用内网 DNS 回流。不支持通配符；已安装远程访问插件时会自动合并其可信 Origin。'),
 })
 
@@ -71,6 +75,8 @@ export interface ResolvedConfig extends Config {
   autoRecallMinScore: number
   recallMaxChars: number
   wikiChangeCheckMinutes: number
+  wikiModelMaxTokens: number
+  wikiDistillMaxTokens: number
 }
 
 export function resolveConfig(config: Config): ResolvedConfig {
@@ -92,6 +98,8 @@ export function resolveConfig(config: Config): ResolvedConfig {
     autoRecallMinScore: config.autoRecallMinScore ?? 0.2,
     recallMaxChars: config.recallMaxChars ?? 5000,
     wikiChangeCheckMinutes: Math.max(0, Math.min(1440, Math.floor(config.wikiChangeCheckMinutes ?? 15))),
+    wikiModelMaxTokens: Math.max(1024, Math.min(65536, Math.floor(config.wikiModelMaxTokens ?? 8192))),
+    wikiDistillMaxTokens: Math.max(1024, Math.min(65536, Math.floor(config.wikiDistillMaxTokens ?? 16384))),
     trustedShareOrigins: normalizeTrustedShareOrigins(config.trustedShareOrigins ?? []),
   }
   if (resolved.backend === 'local' && (resolved.databasePath === undefined || resolved.databasePath.trim().length === 0)) {
