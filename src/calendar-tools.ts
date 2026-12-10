@@ -5,7 +5,7 @@ const eventProperties = {
   carryMode:{type:'string',enum:['daily','workdays'],description:'未完成目标的结转方式：daily 为每天，workdays 遵循日历设置的工作日和日期例外。'},
   title:{type:'string',minLength:1,maxLength:160}, description:{type:'string',maxLength:8000},
   kind:{type:'string',enum:['goal','event','reminder','work'],description:'goal = 需跟进/结转的目标（默认）；event = 日程；reminder = 提醒（同时填写 remindAt）；work = 实际工作记录。'},
-  status:{type:'string',enum:['planned','in_progress','done','cancelled']}, priority:{type:'string',enum:['low','normal','high']},
+  status:{type:'string',enum:['planned','in_progress','done','cancelled']}, priority:{type:'string',enum:['P0','P1','P2','P3','high','normal','low'],description:'使用 P0 到 P3，P0 最高，默认 P2。可用档位见 info.priorities。high/normal/low 仅兼容旧请求。'},
   day:{...date,description:'全天目标开始日期。'},endDay:{...date,description:'全天结束日期，不含当天；默认开始日期的下一天。'},
   allDay:{type:'boolean',description:'默认 true。不确定具体时段时用全天目标，不编造时间。'},
   startAt:{type:'string',description:'带明确 UTC 偏移的 ISO 时间，例如 2026-11-17T09:00:00+08:00；allDay=false 时必填。'},
@@ -17,7 +17,7 @@ const eventProperties = {
 export function calendarTools(calendar?: JournalRuntime['calendar']): ToolDefinitionLike[] {
   return [{
     name:'knowledge_calendar',
-    description:'用户明确说“提醒我/到时通知/记个目标/设个目标/安排日程/加入日历”时调用工作日历，不只口头答应：先 info 获取今天、时区和分组，按用户意图用 goal/event/reminder 创建并核对返回结果；时间、分组不明确先澄清。不因闲聊里出现“目标/提醒”就擅自创建。工作记录里的工作日历：记录每天目标，按需安排工作时段、标注标签/优先级/进度，支持查询、新增、修改、改期、可恢复删除及还原。先 info 获取时区和今天，再 list 按 [from,to) 查询、read 查看完整条目。仅记录用户要求或明确授权的安排；不把计划当成已完成，不从闲聊臆造日程。未指定时间可创建全天目标。create 用 event；update 用 id、revision、patch；delete/restore 用 id、revision；所有写入必填唯一 requestId，网络失败重试必须保持同一编号和相同参数。先读当前 revision，冲突时重新读取，不覆盖他人修改；删除仅移入回收站。与日报和原始会话分开，无需挂载知识库；沿用当前本地/远程连接，远程失败不写入本地。每日进度 progress-read 按 id、day 读取，progress-write 按 id、day、text 和读到的 revision 补写，结转前后的条目共用进度。只记录用户确认的进展或日报中已有的事实。export 导出所选范围 iCalendar；changes 是供后续外部日历适配器使用的增量接口，不代表已经连接 Google/iCloud，不会自动执行目标。remindAt 由 DSH 内提醒列表和所选账号的日历通知处理；DSH 关闭时由 iCloud 负责系统通知。reminders 查看未知晓到期提醒；reminder-ack 仅标记知晓，不完成目标。',
+    description:'用户明确说“提醒我/到时通知/记个目标/设个目标/安排日程/加入日历”时调用工作日历，不只口头答应：先 info 获取今天、时区和分组，按用户意图用 goal/event/reminder 创建并核对返回结果；用户指定的时间、分组有歧义时先澄清。/knowable-goal 是用户授权本次按命令内容和当前对话新建或修改日历目标。新建用 kind=goal；未指定日期用 info.today，未指定时段用全天，分组和优先级可留默认。修改先按上下文中的 id 读取，或按日期、名称 list(kind=goal) 定位；核对目标后只 patch 要改的字段并带上读到的 revision。事项或改动不清、没有找到要改的目标或有多个候选时，只追问缺的关键信息，必要时列出候选；在用户答复前不写入，不把没找到的修改当作新建。信息充分直接写入，按返回结果告知用户。不因闲聊里出现“目标/提醒”就擅自创建。工作记录里的工作日历：记录每天目标，按需安排工作时段、标注标签/优先级/进度，支持查询、新增、修改、改期、可恢复删除及还原。先 info 获取时区和今天，再 list 按 [from,to) 查询、read 查看完整条目。仅记录用户要求或明确授权的安排；不把计划当成已完成，不从闲聊臆造日程。未指定时间可创建全天目标。create 用 event；update 用 id、revision、patch；delete/restore 用 id、revision；所有写入必填唯一 requestId，网络失败重试必须保持同一编号和相同参数。先读当前 revision，冲突时重新读取，不覆盖他人修改；删除仅移入回收站。与日报和原始会话分开，无需挂载知识库；沿用当前本地/远程连接，远程失败不写入本地。每日进度 progress-read 按 id、day 读取，progress-write 按 id、day、text 和读到的 revision 补写，结转前后的条目共用进度。只记录用户确认的进展或日报中已有的事实。export 导出所选范围 iCalendar；changes 是供后续外部日历适配器使用的增量接口，不代表已经连接 Google/iCloud，不会自动执行目标。remindAt 由 DSH 内提醒列表和所选账号的日历通知处理；DSH 关闭时由 iCloud 负责系统通知。reminders 查看未知晓到期提醒；reminder-ack 仅标记知晓，不完成目标。',
     parameters:{type:'object',additionalProperties:false,required:['action'],properties:{
       action:{type:'string',enum:['info','list','read','create','update','delete','restore','changes','export','progress-read','progress-write','reminders','reminder-ack']},
       from:date,to:{...date,description:'查询结束日期不含当天；例如只查今天，to 写明天。范围最多370天。'},

@@ -1,10 +1,16 @@
 import { randomUUID, createHash } from 'node:crypto'
 import { fail } from '../domain.js'
 import { normalizeEvent, object, string, integer, statuses, kinds } from './domain.js'
+import { calendarPriorities, canonicalEvent } from './priority.js'
+import { applyGoalOrder } from './goal-order.js'
 import { defaultGroups, normalizeGroups } from './groups.js'
 import { addDays, validDate, zoneName, startOfDay, localParts } from './time.js'
 import { defaultWorkdays, normalizeWorkdays, nextWorkday } from './workdays.js'
 const canonical = value => JSON.stringify(value, (_, v) => v && !Array.isArray(v) && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v)
+function readEvent(row) { return canonicalEvent(JSON.parse(row.body)) }
+// Rank goals before pagination. Other entries keep their date/time order.
+const goalRank = `CASE WHEN json_extract(body,'$.kind')='goal' THEN CASE json_extract(body,'$.priority')
+  WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'high' THEN 1 WHEN 'P3' THEN 3 WHEN 'low' THEN 3 ELSE 2 END ELSE 2 END`
 export class CalendarStore {
   constructor(db, timezone) {
     this.db = db; this.timezone = timezone
@@ -34,7 +40,7 @@ export class CalendarStore {
     const workdays = db.prepare("SELECT value FROM meta WHERE key='calendarWorkdays'").get()
     this.workdays = workdays ? normalizeWorkdays(JSON.parse(workdays.value)) : defaultWorkdays()
   }
-  info() { return { calendarId: this.calendarId, protocol: 1, eventKinds: kinds, groups: this.groups(), reminders: true, dailyProgress: true, progressHistory: true, calendarSettings: true, workdayScheduling: true, reportRecheck: true, progressCursor: this.progressCursor(), workdaysRevision: this.workdays.revision, timeZone: this.timezone(), today: localParts(Date.now(), this.timezone()).day, orderCursor: this.orderCursor(), cursor: this.db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM calendar_changes').get().n, externalSync: { connected: false, export: 'icalendar', adapters: ['google-calendar', 'caldav'], note: '可连接 iCloud 或导出日历文件' } } }
+  info() { return { calendarId: this.calendarId, protocol: 1, eventKinds: kinds, priorities: calendarPriorities, groups: this.groups(), reminders: true, dailyProgress: true, progressHistory: true, calendarSettings: true, workdayScheduling: true, reportRecheck: true, progressCursor: this.progressCursor(), workdaysRevision: this.workdays.revision, timeZone: this.timezone(), today: localParts(Date.now(), this.timezone()).day, orderCursor: this.orderCursor(), cursor: this.db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM calendar_changes').get().n, externalSync: { connected: false, export: 'icalendar', adapters: ['google-calendar', 'caldav'], note: '可连接 iCloud 或导出日历文件' } } }
   groups() {
     const row = this.db.prepare("SELECT value FROM meta WHERE key='calendarGroups'").get()
     return row ? normalizeGroups(JSON.parse(row.value)) : defaultGroups()
@@ -106,7 +112,7 @@ export class CalendarStore {
   get(id) {
     const row = this.db.prepare('SELECT body FROM calendar_events WHERE id=?').get(string(id, 100, true))
     if (!row) throw fail('目标不存在或已被移除', 404)
-    return JSON.parse(row.body)
+    return readEvent(row)
   }
   list(query) {
     const timeZone = zoneName(query.get('timeZone') || this.timezone()), from = validDate(query.get('from')), to = validDate(query.get('to'))
@@ -123,7 +129,7 @@ export class CalendarStore {
     if (kind) { if (!kinds.includes(kind)) throw fail('日历类型无效'); where.push("json_extract(body,'$.kind')=?"); args.push(kind) }
     if (group) { where.push("COALESCE(json_extract(body,'$.groupId'),'default')=?"); args.push(string(group, 100, true)) }
     const filter = where.join(' AND '), total = this.db.prepare(`SELECT count(*) AS n FROM calendar_events WHERE ${filter}`).get(...args).n
-    const items = this.db.prepare(`SELECT body FROM calendar_events WHERE ${filter} ORDER BY day,all_day DESC,start_at,rowid LIMIT ? OFFSET ?`).all(...args, limit, offset).map(r => JSON.parse(r.body))
+    const items = this.db.prepare(`SELECT body FROM calendar_events WHERE ${filter} ORDER BY max(day,?),${goalRank},day,all_day DESC,start_at,rowid LIMIT ? OFFSET ?`).all(...args, from, limit, offset).map(readEvent)
     const goalOrders = Object.fromEntries(this.db.prepare('SELECT day,revision,ids FROM calendar_goal_orders WHERE day >= ? AND day < ?').all(from, to)
       .map(row => [row.day, { revision: row.revision, ids: JSON.parse(row.ids) }]))
     const { cursor, orderCursor } = this.info()
@@ -135,15 +141,15 @@ export class CalendarStore {
     if (after > 0 && query.get('calendarId') !== this.calendarId) throw fail('同步游标缺少匹配的 calendarId，请重新读取日历信息', 409)
     if (after > latest) throw fail('同步游标不属于当前数据库，请重新全量读取', 409)
     const rows = this.db.prepare('SELECT seq,body FROM calendar_changes WHERE seq>? ORDER BY seq LIMIT ?').all(after, limit)
-    return { calendarId: this.calendarId, protocol: 1, changes: rows.map(r => ({ cursor: r.seq, event: JSON.parse(r.body) })), nextCursor: rows.at(-1)?.seq ?? after, hasMore: (rows.at(-1)?.seq ?? after) < latest }
+    return { calendarId: this.calendarId, protocol: 1, changes: rows.map(r => ({ cursor: r.seq, event: readEvent(r) })), nextCursor: rows.at(-1)?.seq ?? after, hasMore: (rows.at(-1)?.seq ?? after) < latest }
   }
   dayGoals(day, zone) {
     const next = addDays(day, 1)
     return this.db.prepare(`SELECT body FROM calendar_events WHERE deleted_at IS NULL
       AND json_extract(body,'$.kind')='goal'
       AND ((all_day=1 AND day < ? AND end_day > ?) OR (all_day=0 AND start_at < ? AND end_at > ?))
-      ORDER BY day,all_day DESC,start_at,rowid`)
-      .all(next, day, startOfDay(next, zone), startOfDay(day, zone)).map(row => JSON.parse(row.body))
+      ORDER BY ${goalRank},day,all_day DESC,start_at,rowid`)
+      .all(next, day, startOfDay(next, zone), startOfDay(day, zone)).map(readEvent)
   }
   carryGoals(now = Date.now()) {
     const zone = this.timezone(), today = localParts(now, zone).day, yesterday = addDays(today, -1)
@@ -159,12 +165,8 @@ export class CalendarStore {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       // Re-read progress and dates inside the write transaction.
-      const eligible = pending.all(...args).map(row => JSON.parse(row.body))
       const priorOrder = this.db.prepare('SELECT ids FROM calendar_goal_orders WHERE day=?').get(yesterday)
-      if (priorOrder) {
-        const positions = new Map(JSON.parse(priorOrder.ids).map((id, i) => [id, i]))
-        eligible.sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity))
-      }
+      const eligible = applyGoalOrder(pending.all(...args).map(readEvent), priorOrder ? JSON.parse(priorOrder.ids) : [])
       const claim = this.db.prepare('INSERT OR IGNORE INTO calendar_goal_carry(day,source_id) VALUES (?,?)')
       let remaining = 100000 - this.db.prepare('SELECT count(*) AS n FROM calendar_events').get().n
       let copied = 0
@@ -186,7 +188,7 @@ export class CalendarStore {
     } catch (e) { this.db.exec('ROLLBACK'); throw e }
   }
   saveEvent(event) {
-    const body = JSON.stringify(event)
+    const body = JSON.stringify(canonicalEvent(event))
     this.db.prepare(`INSERT INTO calendar_events VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,all_day=excluded.all_day,day=excluded.day,end_day=excluded.end_day,start_at=excluded.start_at,end_at=excluded.end_at,status=excluded.status,deleted_at=excluded.deleted_at,body=excluded.body`).run(event.id, event.uid, event.revision, +event.allDay, event.day, event.endDay, event.startAt, event.endAt, event.status, event.deletedAt, body)
     return Number(this.db.prepare('INSERT INTO calendar_changes(event_id,revision,body) VALUES (?,?,?)').run(event.id, event.revision, body).lastInsertRowid)
   }
@@ -200,10 +202,11 @@ export class CalendarStore {
     if ((current?.revision ?? 0) !== revision || unique.size !== ids.length || goals.length !== ids.length || goals.some(goal => !unique.has(goal.id))) {
       throw fail('当天目标或顺序已更新，请刷新后再排序', 409)
     }
+    const sortedIds = applyGoalOrder(goals, ids).map(goal => goal.id)
     const orderRevision = this.orderCursor() + 1
     this.db.prepare('INSERT INTO calendar_goal_orders(day,revision,ids) VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET revision=excluded.revision,ids=excluded.ids')
-      .run(day, orderRevision, JSON.stringify(ids))
-    return { order: { day, revision: orderRevision, ids }, calendarId: this.calendarId, orderCursor: orderRevision, replayed: false }
+      .run(day, orderRevision, JSON.stringify(sortedIds))
+    return { order: { day, revision: orderRevision, ids: sortedIds }, calendarId: this.calendarId, orderCursor: orderRevision, replayed: false }
   }
   progressGoal(id) {
     const event = this.get(id)
@@ -255,7 +258,9 @@ export class CalendarStore {
       const prior = this.db.prepare('SELECT fingerprint,result FROM calendar_requests WHERE id=?').get(requestId)
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw fail('同一 requestId 不能用于不同操作；原操作未被覆盖', 409)
-        this.db.exec('COMMIT'); return { ...JSON.parse(prior.result), replayed: true }
+        const result = JSON.parse(prior.result)
+        if (result.event) result.event = canonicalEvent(result.event)
+        this.db.exec('COMMIT'); return { ...result, replayed: true }
       }
       if (action === 'reminder-ack') {
         const event = this.get(data.id), remindAt = integer(data.remindAt, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)

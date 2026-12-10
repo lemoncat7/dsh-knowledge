@@ -1,3 +1,4 @@
+import { calendarPriorities, canonicalEvent, remotePriority } from './calendar/priority.js'
 import { calendarPaths } from './calendar/routes.js'
 import { capture, settings, fail } from './domain.js'
 import { createCentral, pick, captureKeys, sharedKeys, sharedRevision } from './central.js'
@@ -53,6 +54,17 @@ export class JournalService {
     const connection = { ...this.current() }, key = value => JSON.stringify([value.backend, value.remoteUrl, value.remoteToken])
     if (connection.paused) throw fail('知识库连接正在切换，请稍后重试', 409)
     const target = destination(connection)
+    const field = path === '/calendar-create' ? 'event' : path === '/calendar-update' ? 'patch' : null
+    if (target && method === 'POST' && field && data[field]?.priority !== undefined) {
+      const priority = data[field].priority
+      if (priority === 'P0') {
+        const info = await this.request(connection, 'GET', '/calendar-info', undefined, new URLSearchParams(), signal)
+        signal.throwIfAborted()
+        if (this.current().paused || key(this.current()) !== key(connection)) throw fail('知识库连接已变化，请重新读取日历', 409)
+        if (!info.priorities?.includes('P0')) throw fail('远程工作日历尚不支持 P0，请先升级中央知识库', 400)
+      }
+      data = { ...data, [field]: { ...data[field], priority: remotePriority(priority) } }
+    }
     let value
     try { value = target ? await this.request(connection, method, path, method === 'POST' ? data : undefined, query, signal) : await this.central(method, path, data, query, signal) }
     catch (e) {
@@ -62,6 +74,12 @@ export class JournalService {
     const current = this.current()
     if (current.paused || key(current) !== key(connection)) throw fail(method === 'POST' ? '连接已变化，操作可能已在原目标完成；请恢复原连接并用同一 requestId 核对，不要在新连接重放' : '知识库连接已变化，请重新读取日历', 409)
     if (method === 'GET') signal.throwIfAborted()
+    if (target) {
+      if (value.event) value = { ...value, event: canonicalEvent(value.event) }
+      if (path === '/calendar') value = { ...value, items: value.items.map(canonicalEvent) }
+      if (path === '/calendar-changes') value = { ...value, changes: value.changes.map(change => ({ ...change, event: canonicalEvent(change.event) })) }
+      if (path === '/calendar-info' && !value.priorities) value = { ...value, priorities: calendarPriorities.slice(1) }
+    }
     // A confirmed write stays confirmed even if cancellation arrives after commit.
     return { ...value, source: target ? 'remote' : 'local' }
   }

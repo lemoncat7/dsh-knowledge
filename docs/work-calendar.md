@@ -6,6 +6,18 @@
 
 每条目标旁直接提供「每日进度」入口、记录数和最近一条摘要，也可从目标编辑页打开。独立弹窗可查看、补写、编辑和删除每天的进度，默认补写目标所属日，结转前后的条目共用完整历史。后台补写会在下一次可见更新检查时刷新，编辑中的草稿会保留。编辑进度保留它所属的日期。创建日期显示最初创建目标的日期。开启「安排具体时段」后，开始和结束各用一个日期时间输入框，两者并排。
 
+同一天的目标按 P0、P1、P2、P3 从高到低排列，默认 P2。同一优先级内可手动调整顺序。有具体时段的安排在周时间轴上仍显示在对应时刻。原有的「优先」「普通」「不急」分别对应 P1、P2、P3。使用旧版中央知识库时可继续设置这三档，升级中央端后即可使用 P0。
+
+## 在聊天中创建和修改目标
+
+在 DSH 输入框使用 `/knowable-goal`，后面直接写要求。命令会使用当前对话里的信息。
+
+- `/knowable-goal 明天交付设计初稿，P1` 会创建明天的全天目标。
+- `/knowable-goal 把明天的「交付设计初稿」改为 P0` 会更新已有目标的优先级。
+- `/knowable-goal 把刚才商量的事记下来` 会根据当前对话整理目标。如果仍缺少具体事项，AI 会追问。修改时遇到同名目标，会请你选定目标。
+
+新建目标只给事项时，默认安排在日历所在时区的今天，使用全天、默认分组和 P2。修改已有目标只更新这次指定的字段。
+
 ## AI 与 API
 
 统一 `knowledge` 工具的 `knowledge_calendar` 操作包含 `info/list/read/create/update/delete/restore/changes/export/progress-read/progress-write/reminders/reminder-ack`。先 `info` 获取日历身份与时区，再查指定日期范围。`list` 的 `from` 包含当天，`to` 不包含当天，最大 370 天；支持状态、标签、关键词和分页。
@@ -16,7 +28,7 @@
 
 明确说“提醒我／到时通知／记个目标／安排日程／加入日历”时，应调用统一 knowledge 工具的 knowledge_calendar 操作实际保存，不只口头答应；闲聊中出现这些词不代表创建授权。先 info 获取时区、日期与 groups.items，再选择 kind: goal/event/reminder/work 和 groupId；提醒需明确时刻，用带偏移 ISO 的 remindAt，不编造时间或宣称未设置时间的条目会通知。
 
-删除仅产生可恢复墓碑，无永久删除接口，不与笔记的覆盖/永久删除确认流程混用。目标完成状态以真实反馈为准，不从聊天中臆测完成。工具不会获得外部日历账号凭据。Bearer API 读取需要 read，写操作需要 write；界面沿用 DSH 认证与来源校验。
+日历删除会把条目移到回收站，可用 `restore` 恢复。目标完成状态以真实反馈为准，不从聊天中臆测完成。工具不会获得外部日历账号凭据。Bearer API 读取需要 read，写操作需要 write；界面沿用 DSH 认证与来源校验。
 
 HTTP 路径在知识库 API `/worklog/` 下：GET `calendar-info`、`calendar`、`calendar-event`、`calendar-changes`、`calendar-export`、`calendar-progress`、`calendar-progress-history`，POST `calendar-create`、`calendar-update`、`calendar-delete`、`calendar-restore`、`calendar-progress-write`。浏览器认证入口为 `/worklog-control/v1/` 下同名路径。
 

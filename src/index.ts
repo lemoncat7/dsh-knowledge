@@ -1,6 +1,8 @@
 import { normalizeWritebackFrequency } from './service-settings.js'
 import { NoteVault } from './notes/vault.js'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-commands'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -124,6 +126,22 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
     const legacy = join(dirname(dirname(base)), 'worklog', 'worklog.sqlite')
     const databasePath = base === ':memory:' ? ':memory:' : existsSync(legacy) ? legacy : `${base}.worklog.sqlite`
     journalRuntime = registerWorklog(journal, { databasePath, current: () => ({ ...activeConnection, paused: connectionChanging }), onDispose: () => { journalRuntime = undefined } })
+    journal.inject(['commands'], commandCtx => {
+      commandCtx.commands.register({
+        name: 'knowable-goal',
+        description: '结合当前对话创建或修改知识库日历目标',
+        input: { hint: '例如：把明天的发布验收改成 P0' },
+        recordInput: false,
+        handler({ agent, rawInput, signal }) {
+          signal.throwIfAborted()
+          agent.followup(createUserMessage({
+            source: { kind: 'user' },
+            content: [{ type: 'text', text: '/knowable-goal' + rawInput }],
+          }))
+          return { kind: 'success' }
+        },
+      })
+    })
   })
   const journalDispatch = (method: string, path: string, data: Record<string, unknown>, query: URLSearchParams): Promise<unknown> => {
     if (!journalRuntime) throw connectionError(503, '中央日报服务尚未就绪')

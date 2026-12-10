@@ -89,6 +89,7 @@ export function noteConfirmationTools(ctx: RuntimeContextLike, register = (tool:
       const decision = directReply && isNoteConfirmation(text) ? 'confirm' : await resolveNoteConsent(ctx, exec, {
         mode: 'confirm', tool: plan.tool.name, reason: plan.reason, ...(plan.preview ? {preview:plan.preview.text} : {}), proposedAfter: plan.userSeq,
       })
+      if (pending.get(agent.session.id) !== plan) throw new Error('待确认操作已失效，请按最新要求处理')
       if (decision !== 'confirm') {
         if (decision === 'reject' || decision === 'revise' || /^(?:取消|不要|别改了|先别改|cancel)$/iu.test(text)) {
           pending.delete(agent.session.id)
@@ -109,22 +110,30 @@ export function noteConfirmationTools(ctx: RuntimeContextLike, register = (tool:
       finally { approved.delete(confirmedExec) }
     },
   })
-  return tool => ({ ...tool, description: tool.description + ' Confirmation is conversational, NOT a popup. Collect ALL edits requested for this note into ONE proposal, not one proposal per paragraph/chapter. Unless the user explicitly delegated this exact non-delete change, the first call returns pending_confirmation without writing. Read all preview pages, show affected sections and concrete before/after changes (clearly label any abbreviated excerpts), then ask for ONE confirmation and end the turn. Never just say "please confirm". Explicit user delegation to directly modify the current task target can authorize this exact non-delete change without another round; ordinary edits and permanent deletion still require preview/confirmation. Discussion does not cancel a proposal; changed instructions do. After later-turn agreement call knowledge_note_confirm with confirmationId, not this tool again.', async execute(raw, exec) {
+  return tool => ({ ...tool, description: tool.description + ' If the result is pending_confirmation, read remaining preview pages, show the proposed changes and wait for a later user reply. After agreement, call knowledge_note_confirm with the returned confirmationId.', async execute(raw, exec) {
     const args = structuredClone(raw)
     const inputSeq = () => exec.agent?.session.snapshotEvents().filter(e=>e.type==='user/message'&&(e.data as {source?:{kind?:string}}).source?.kind==='user').at(-1)?.seq
     const capturedInput = inputSeq()
     const assertInput = () => { if(inputSeq()!==capturedInput) throw new Error('用户输入已变化；未修改笔记，请按最新要求处理') }
-    try { return await tool.execute(args, exec) }
+    const sessionId = exec.agent?.session.id
+    const previousPlan = sessionId === undefined ? undefined : pending.get(sessionId)
+    const executeMutation = async (context: ToolRunContextLike) => {
+      const result = await tool.execute(args, context)
+      // A successful mutation supersedes only the plan that preceded this call.
+      if (sessionId !== undefined && previousPlan && pending.get(sessionId) === previousPlan) pending.delete(sessionId)
+      return result
+    }
+    try { return await executeMutation(exec) }
     catch (error) {
       if (!(error instanceof Proposal) || !exec.agent) throw error
       assertInput()
-      if (tool.name !== 'knowledge_note_delete') {
+      if (tool.name !== 'knowledge_note_delete' && toolRecord(args).previewOnly !== true) {
         const decision = await resolveNoteConsent(ctx, exec, {mode:'direct', tool:tool.name, reason:error.message, ...(error.preview ? {preview:error.preview.text} : {})})
         assertInput()
         if (decision === 'direct') {
           const authorizedExec = {...exec}
           approved.set(authorizedExec, {reason:error.message, preview:error.preview?.text, userSeq: exec.agent.session.snapshotEvents().filter(e=>e.type==='user/message'&&(e.data as {source?:{kind?:string}}).source?.kind==='user').at(-1)?.seq ?? -1})
-          try { const result = await tool.execute(args, authorizedExec); pending.delete(exec.agent.session.id); return result }
+          try { return await executeMutation(authorizedExec) }
           finally { approved.delete(authorizedExec) }
         }
       }

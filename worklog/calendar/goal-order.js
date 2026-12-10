@@ -1,8 +1,10 @@
+import { calendarPriority } from './priority.js'
+
 export function applyGoalOrder(events, ids = []) {
-  if (!ids.length) return events
   const positions = new Map(ids.map((id, index) => [id, index]))
   const goals = events.filter(event => event.kind === 'goal')
-    .sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity))
+    .sort((a, b) => calendarPriority(a.priority).localeCompare(calendarPriority(b.priority))
+      || (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity))
   let index = 0
   return events.map(event => event.kind === 'goal' ? goals[index++] : event)
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {noteConfirmationTools,requestNoteConfirmation} from '../lib/note-confirmation.js'
 const fixture=()=>{
  const tools=new Map(),events=[],calls=[];let decision='clarify',writes=0,during
- const ctx={tools:{register:t=>tools.set(t.name,t)},llm:{async *stream(options){calls.push(options);during?.();yield {type:'text-delta',text:JSON.stringify({decision})}}}}
+ const ctx={tools:{register:t=>tools.set(t.name,t)},llm:{async *stream(options){calls.push(options);await during?.();yield {type:'text-delta',text:JSON.stringify({decision})}}}}
  const exec={agent:{session:{id:'a',header:{},snapshotEvents:()=>events}},signal:new AbortController().signal}
  const user=text=>{events.push({type:'turn/start',seq:events.length,data:{}},{type:'user/message',seq:events.length+1,data:{source:{kind:'user'},content:[{type:'text',text}]}})}
  const assistant=()=>events.push({type:'assistant/message',seq:events.length,data:{message:{source:{provider:'p',model:'m'}}}})
@@ -21,6 +21,31 @@ test('discussion preserves plan; later confirmation works, substantive revisions
 test('explicit scoped direct delegation executes once; permanent deletion still needs a later confirmation',async()=>{
  const f=fixture();f.user('这次指南的错字直接改不用再确认');f.assistant();f.setDecision('direct');await f.invoke(f.make(),{value:'new'});assert.equal(f.writes(),1)
  const deletion=await f.invoke(f.make('knowledge_note_delete'),{});assert.equal(deletion.status,'pending_confirmation');assert.equal(f.writes(),1)
+})
+test('an explicit preview request always waits even after prior direct delegation', async () => {
+ const f = fixture()
+ f.user('上次允许直接改，这次先给我看方案')
+ f.assistant()
+ f.setDecision('direct')
+ const plan = await f.invoke(f.make(), {value: 'new', previewOnly: true})
+ assert.equal(plan.status, 'pending_confirmation')
+ assert.equal(f.calls.length, 0)
+ assert.equal(f.writes(), 0)
+})
+test('a superseded proposal cannot be executed by an in-flight confirmation', async () => {
+ const f = fixture()
+ f.user('先给我看方案')
+ f.assistant()
+ const plan = await f.invoke(f.make(), {previewOnly: true})
+ f.user('照前面提到的方案操作')
+ f.setDecision('confirm')
+ let newer
+ f.setDuring(async () => { newer = await f.invoke(f.make('knowledge_note_delete'), {}) })
+ await assert.rejects(() => f.invoke(f.tools.get('knowledge_note_confirm'), {
+   confirmationId: plan.confirmationId,
+ }), /失效/)
+ assert.equal(f.writes(), 0)
+ await f.invoke(f.tools.get('knowledge_note_preview'), {confirmationId: newer.confirmationId})
 })
 test('model errors or new input during judgment never grant permission',async()=>{
  const f=fixture();f.user('直接改指南');f.assistant();f.setDecision('invalid');let p=await f.invoke(f.make(),{});assert.equal(p.status,'pending_confirmation');assert.equal(f.writes(),0)

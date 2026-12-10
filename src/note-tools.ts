@@ -3,11 +3,11 @@ import type { KnowledgeProvider } from './provider.js'
 import type { NoteNode } from './notes/domain.js'
 import { KnowledgeNoteHandleCodec } from './note-reference-handle.js'
 import type { RuntimeContextLike, ToolDefinitionLike, ToolRunContextLike } from './runtime.js'
-import { assertExplicitKnowledgeNoteRequest } from './tool-authorization.js'
+import { assertExplicitKnowledgeNoteRequest, currentDirectUserText } from './tool-authorization.js'
 import { readMountedKnowledge, type KnowledgeHandleCodec } from './retrieval.js'
 import { optionalToolInteger, requiredToolString, requireToolAgent, toolRecord } from './tool-input.js'
 import { noteConfirmationTools, requestNoteConfirmation, renderNoteToolOutput } from './note-confirmation.js'
-import { planNoteContentUpdate, type NoteMutationPreview } from './note-edit-plan.js'
+import { planNoteContentUpdate } from './note-edit-plan.js'
 
 const MAX_TOOL_NOTE_CONTENT = 200_000
 
@@ -28,8 +28,8 @@ export function registerKnowledgeNoteTools(
   register(readNoteTool(provider, codec, knowledgeCodec))
   const confirmable = noteConfirmationTools(ctx, register)
   register(createNoteTool(provider, codec))
-  register(confirmable(updateNoteTool(ctx, provider, codec, knowledgeCodec)))
-  register(confirmable(moveNoteTool(ctx, provider, codec)))
+  register(confirmable(updateNoteTool(provider, codec, knowledgeCodec)))
+  register(confirmable(moveNoteTool(provider, codec)))
   register(confirmable(deleteNoteTool(provider, codec)))
 }
 
@@ -127,7 +127,7 @@ function createNoteTool(provider: KnowledgeProvider, codec: KnowledgeNoteHandleC
   }
   return {
     name: 'knowledge_note_create',
-    description: 'Create NEW notes or folders immediately, without a confirmation round. Single creation uses kind/name/content/parentFolderHandle. For batch generation use ONLY items (1–20 items, total content at most 1,000,000 characters); parentIndex can point to an earlier folder item. Existing notes are never overwritten. Batch creation is sequential, not atomic: on failure it stops and returns confirmed creations and an unconfirmed item. Inspect the destination before retrying an unconfirmed item; never replay the whole batch. Use the corresponding operations for EXISTING notes: edits, renames and moves default to preview/confirmation unless explicitly delegated for the current target; permanent deletion always requires confirmation.',
+    description: 'Create NEW notes or folders immediately, without a confirmation round. Single creation uses kind/name/content/parentFolderHandle. For batch generation use ONLY items (1–20 items, total content at most 1,000,000 characters); parentIndex can point to an earlier folder item. Existing notes are never overwritten. Batch creation is sequential, not atomic: on failure it stops and returns confirmed creations and an unconfirmed item. Inspect the destination before retrying an unconfirmed item; never replay the whole batch. For existing notes, use knowledge_note_update for requested content edits. Renames and moves default to confirmation. Permanent deletion always requires confirmation.',
     parameters: { type: 'object', additionalProperties: false, properties: {
       ...fields,
       items: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', additionalProperties: false, properties: {
@@ -177,16 +177,17 @@ function createNoteTool(provider: KnowledgeProvider, codec: KnowledgeNoteHandleC
   }
 }
 
-function updateNoteTool(ctx: RuntimeContextLike, provider: KnowledgeProvider, codec: KnowledgeNoteHandleCodec, knowledgeCodec: KnowledgeHandleCodec): ToolDefinitionLike {
+function updateNoteTool(provider: KnowledgeProvider, codec: KnowledgeNoteHandleCodec, knowledgeCodec: KnowledgeHandleCodec): ToolDefinitionLike {
   return {
     name: 'knowledge_note_update',
-    description: 'Propose ALL requested changes to one note together, with one before/after preview and, by default, ONE user confirmation. Explicit scoped delegation can authorize the exact change without another confirmation. Read needed pages first and pass expectedVersion. Use batch_edit for multiple sections: all edits use the same original snapshot and are saved atomically. Use replace_content when the user requests a whole-document rewrite; do not split that request into chapter-by-chapter confirmations. Use replace_range for a single local change and append_content only for genuine additions. Show returned locations and before/after differences, not a bare confirmation request. Do not retry after rejection or write unchanged observations.',
+    description: 'Apply requested content changes to one note immediately and keep a version snapshot. Read the note first and pass expectedVersion. Read-only requests and references alone do not authorize editing. Use previewOnly=true if the user asks to review before saving. Collect multiple local changes in one atomic batch_edit against the same original version. Use replace_content for a requested whole-document rewrite, replace_range for one local change, and append_content for new material. A rename defaults to a proposal requiring confirmation.',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
         noteHandle: { type: 'string', description: 'Exact signed handle returned by knowledge_note_list or knowledge_note_search.' },
         knowledgeHandle: { type: 'string', description: 'Mounted knowledge document referencing this note. Checked against current mounts and references on every call; partner heartbeat uses its dedicated recording tool.' },
-        operation: { type: 'string', enum: ['rename', 'batch_edit', 'replace_range', 'replace_content', 'append_content'], description: 'batch_edit: combine all requested local edits/merges/deletions in one proposal, preserving untouched text. replace_content: requested whole-document restructuring/rewrite. Never append replacement sections or ask for one confirmation per section.' },
+        previewOnly: { type: 'boolean', description: 'Set true only when the user requests a preview before saving. The tool then returns a proposal for later confirmation.' },
+        operation: { type: 'string', enum: ['rename', 'batch_edit', 'replace_range', 'replace_content', 'append_content'], description: 'batch_edit: combine all requested local edits/merges/deletions in one save, preserving untouched text. replace_content: requested whole-document restructuring/rewrite. Never append replacement sections.' },
         oldText: { type: 'string', description: 'For replace_range: exact existing text copied from knowledge_note_read. Must match exactly once. value replaces only this text; all other characters are preserved by the server.' },
         edits: { type: 'array', minItems: 1, maxItems: 100, description: 'For batch_edit only. Collect every requested section here before calling once. Anchors refer to the SAME original version, must be unique, and may not overlap. Empty newText deletes that range.', items: {
           type: 'object', additionalProperties: false, properties: { oldText: { type: 'string' }, newText: { type: 'string' } }, required: ['oldText', 'newText'],
@@ -204,13 +205,14 @@ function updateNoteTool(ctx: RuntimeContextLike, provider: KnowledgeProvider, co
       const handle = requiredToolString(args.noteHandle, 'noteHandle', 4096)
       const operation = updateOperation(args.operation)
       const purpose = optionalText(args.summary, 'summary', 1000)
+      const request = currentDirectUserText(agent)
       const node = await resolveNoteHandle(provider, codec, agent.session.id, handle, exec.signal)
       if (args.knowledgeHandle !== undefined && operation !== 'rename') await authorizeReferencedNote(provider, knowledgeCodec, exec, args.knowledgeHandle, node.id)
       let updated: NoteNode
       if (operation === 'rename') {
         const name = requiredToolString(args.value, 'value', 255)
         if (name === node.name) throw new Error('名称未变化，不生成待确认提案')
-        await approveNoteMutation(ctx, exec, 'knowledge_note_update', `改名：「${node.name}」→「${name}」\n原版本：${node.version}，原目录：${node.parentId ?? '根目录'}`)
+        requestNoteConfirmation(exec, `改名：「${node.name}」→「${name}」\n原版本：${node.version}，原目录：${node.parentId ?? '根目录'}`)
         await assertNoteUnchanged(provider, node, exec.signal)
         updated = await provider.renameNote(node.id, name, exec.signal)
       } else {
@@ -222,8 +224,12 @@ function updateNoteTool(ctx: RuntimeContextLike, provider: KnowledgeProvider, co
         if (snapshot.node.version !== expectedVersion) throw new Error('笔记已变化，请重新读取并合并后更新')
         const original = decodeTextNote(snapshot.content)
         const plan = planNoteContentUpdate(original, operation, args)
-        await approveNoteMutation(ctx, exec, 'knowledge_note_update', `${plan.summary}\n笔记：${node.name}\n版本：${expectedVersion}${purpose ? `\n本次修改目的：${purpose}` : ''}`, plan.preview)
-        await assertNoteUnchanged(provider, node, exec.signal)
+        if (args.previewOnly === true) {
+          requestNoteConfirmation(exec, `${plan.summary}\n笔记：${node.name}\n版本：${expectedVersion}${purpose ? `\n本次修改目的：${purpose}` : ''}`, plan.preview)
+        } else if (!request.trim() || currentDirectUserText(agent) !== request) {
+          throw new Error('笔记正文更新需要当前用户的编辑请求，请按最新要求处理')
+        }
+        exec.signal.throwIfAborted()
         updated = await provider.updateNoteContent(node.id, new TextEncoder().encode(plan.content), exec.signal, expectedVersion, 'AI 修改')
       }
       return mutationResult(provider, 'updated', updated, codec.encode(agent.session.id, updated.id))
@@ -231,7 +237,7 @@ function updateNoteTool(ctx: RuntimeContextLike, provider: KnowledgeProvider, co
   }
 }
 
-function moveNoteTool(ctx: RuntimeContextLike, provider: KnowledgeProvider, codec: KnowledgeNoteHandleCodec): ToolDefinitionLike {
+function moveNoteTool(provider: KnowledgeProvider, codec: KnowledgeNoteHandleCodec): ToolDefinitionLike {
   return {
     name: 'knowledge_note_move',
     description: 'Propose moving a note or folder; by default this tool requests one-shot user approval showing the item and destination, without prescribed user wording. Explicit scoped delegation can authorize the exact move. Use exact signed handles. Omit targetFolderHandle for root. Do not retry after rejection.',
@@ -251,16 +257,12 @@ function moveNoteTool(ctx: RuntimeContextLike, provider: KnowledgeProvider, code
       const node = await resolveNoteHandle(provider, codec, agent.session.id, handle, exec.signal)
       const parentId = await resolveOptionalFolderId(provider, codec, agent.session.id, args.targetFolderHandle, 'targetFolderHandle', exec.signal)
       const parent = parentId === null ? '根目录' : (await provider.getNote(parentId, exec.signal))?.name ?? parentId
-      await approveNoteMutation(ctx, exec, 'knowledge_note_move', `移动「${node.name}」到「${parent}」\n原版本：${node.version}，原目录：${node.parentId ?? '根目录'}`)
+      requestNoteConfirmation(exec, `移动「${node.name}」到「${parent}」\n原版本：${node.version}，原目录：${node.parentId ?? '根目录'}`)
       await assertNoteUnchanged(provider, node, exec.signal)
       const moved = await provider.moveNote(node.id, parentId, exec.signal)
       return mutationResult(provider, 'moved', moved, codec.encode(agent.session.id, moved.id))
     },
   }
-}
-
-async function approveNoteMutation(ctx: RuntimeContextLike, exec: ToolRunContextLike, toolName: string, reason: string, preview?: NoteMutationPreview): Promise<void> {
-  requestNoteConfirmation(exec, reason, preview)
 }
 
 async function assertNoteUnchanged(provider: KnowledgeProvider, node: NoteNode, signal: AbortSignal): Promise<void> {

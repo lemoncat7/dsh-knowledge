@@ -88,7 +88,7 @@ export function planNoteContentUpdate(original: string, operation: string, args:
       edits = [{ start, end, oldText: original.slice(start, end), newText: value.slice(start, valueEnd) }]
     } else throw new Error('unsupported note content operation')
   }
-  if (content.replace(/\s/gu, '') === original.replace(/\s/gu, '')) throw new Error('内容未变化或仅有空白变化，不生成待确认提案')
+  if (content.replace(/\s/gu, '') === original.replace(/\s/gu, '')) throw new Error('内容未变化或仅有空白变化，未保存')
   const locate = noteLocator(original)
   const locations = edits.map(edit => {
     const start = locate(edit.start), end = locate(Math.max(edit.start, edit.end - 1))
@@ -98,7 +98,7 @@ export function planNoteContentUpdate(original: string, operation: string, args:
   const summary = operation === 'replace_content'
     ? '整篇覆盖：按本次要求整体重写；下方省略首尾完全相同的行，中间修改区展示前后内容'
     : operation === 'append_content' ? '末尾追加（不会删除或合并已有章节）'
-      : `局部替换：合并 ${edits.length} 处修改，一次确认、整体保存；范围外 ${preserved} 字符原样保留`
+      : `局部替换：合并 ${edits.length} 处修改，整体保存；范围外 ${preserved} 字符原样保留`
   const preview = edits.map((edit, index) => {
     const at = locations[index]!
     return `### 修改 ${index + 1} · ${at.section}\n原文第 ${at.startLine}–${at.endLine} 行；${at.beforeChars} → ${at.afterChars} 字符\n\n修改前：\n${block(edit.oldText)}\n\n修改后：\n${block(edit.newText)}`

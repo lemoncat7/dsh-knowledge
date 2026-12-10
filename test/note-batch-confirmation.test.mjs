@@ -21,13 +21,97 @@ async function fixture(t,content='# 甲\n旧甲\n# 乙\n旧乙'){
   const node=await provider.createNoteDocument('测试',null,content),handle=codec.encode(session.id,node.id)
   const call=async(name,args,context=exec)=>JSON.parse(await tools.get(name).execute(args,context))
   const update=args=>call('knowledge_note_update',{noteHandle:handle,expectedVersion:node.version,...args})
+  const propose=args=>update({...args,previewOnly:true})
   const read=async()=>new TextDecoder().decode((await provider.readNote(node.id)).content)
-  return {provider,tools,exec,user,node,handle,call,update,read}
+  return {provider,tools,exec,user,node,handle,call,update,propose,read}
 }
+
+test('requested edits save in the first call, retain a restorable snapshot, and reject stale retries', async t => {
+  const f = await fixture(t)
+  f.user('把甲乙两章一起优化')
+  const before = await f.read()
+  const args = { operation: 'batch_edit', edits: [
+    {oldText: '旧甲', newText: '新甲'}, {oldText: '旧乙', newText: '新乙'},
+  ] }
+  const result = await f.update(args)
+  assert.equal(result.operation, 'updated')
+  assert.equal(result.confirmationId, undefined)
+  assert.equal(result.note.version, f.node.version + 1)
+  assert.equal(await f.read(), before.replace('旧甲', '新甲').replace('旧乙', '新乙'))
+  await assert.rejects(() => f.update(args), /笔记已变化/)
+  const history = await f.provider.listNoteVersions(f.node.id)
+  assert.deepEqual(history.map(row => row.version), [result.note.version, f.node.version])
+  assert.equal(history[0].source, 'AI 修改')
+  await f.provider.restoreNoteVersion(f.node.id, f.node.version, result.note.version)
+  assert.equal(await f.read(), before)
+})
+
+test('a successful direct write supersedes only its session’s prior proposal', async t => {
+  const f = await fixture(t)
+  const other = {...f.exec, agent: {session: {...f.exec.agent.session, id: 'other'}}}
+  const makeNote = async (name, exec) => (await f.call('knowledge_note_create', {kind: 'document', name}, exec)).note
+  const b = await makeNote('笔记 B', f.exec)
+  const c = await makeNote('笔记 C', other)
+  const aPlan = await f.call('knowledge_note_delete', {noteHandle: f.handle})
+  const cPlan = await f.call('knowledge_note_delete', {noteHandle: c.handle}, other)
+  f.user('先更新笔记 B')
+  const update = {noteHandle: b.handle, operation: 'append_content', value: '新内容'}
+  await assert.rejects(() => f.update({...update, expectedVersion: b.version + 1}), /已变化/)
+  await f.call('knowledge_note_preview', {confirmationId: aPlan.confirmationId})
+  assert.equal((await f.update({...update, expectedVersion: b.version})).operation, 'updated')
+  f.user('确认')
+  await assert.rejects(() => f.call('knowledge_note_confirm', {confirmationId: aPlan.confirmationId}), /失效/)
+  assert.ok(await f.provider.getNote(f.node.id))
+  await f.call('knowledge_note_preview', {confirmationId: cPlan.confirmationId}, other)
+})
+
+test('a direct write finishing later preserves a newer proposal in the same session', async t => {
+  const f = await fixture(t)
+  const b = (await f.call('knowledge_note_create', {kind: 'document', name: '笔记 B'})).note
+  const old = await f.call('knowledge_note_delete', {noteHandle: f.handle})
+  const started = Promise.withResolvers(), resume = Promise.withResolvers()
+  const write = f.provider.updateNoteContent.bind(f.provider)
+  t.mock.method(f.provider, 'updateNoteContent', async (...args) => {
+    started.resolve()
+    await resume.promise
+    return write(...args)
+  })
+  f.user('更新笔记 B，给笔记 A 生成改写预览')
+  const saving = f.update({noteHandle: b.handle, expectedVersion: b.version, operation: 'append_content', value: 'B'})
+  await started.promise
+  let newer
+  try {
+    newer = await f.propose({operation: 'replace_content', value: 'A'})
+  } finally {
+    resume.resolve()
+  }
+  await saving
+  f.user('确认')
+  await assert.rejects(() => f.call('knowledge_note_confirm', {confirmationId: old.confirmationId}), /失效/)
+  assert.equal((await f.call('knowledge_note_confirm', {confirmationId: newer.confirmationId})).operation, 'updated')
+  assert.equal(await f.read(), 'A')
+})
+
+test('a new user turn or cancellation during the read prevents a direct save', async t => {
+  const f = await fixture(t)
+  const readNote = f.provider.readNote.bind(f.provider)
+  t.mock.method(f.provider, 'readNote', async (...args) => {
+    const snapshot = await readNote(...args)
+    f.user('停止修改')
+    return snapshot
+  })
+  f.user('更新第二章')
+  const args = {operation: 'replace_range', oldText: '旧乙', value: '新乙'}
+  await assert.rejects(() => f.update(args), /最新要求/)
+  await assert.rejects(() => f.call('knowledge_note_update', {
+    noteHandle: f.handle, expectedVersion: f.node.version, ...args,
+  }, {...f.exec, signal: AbortSignal.abort()}), {name: 'AbortError'})
+  assert.equal((await f.provider.getNote(f.node.id)).version, f.node.version)
+})
 
 test('one multi-section proposal, one confirmation and one version increment with explicit diff',async t=>{
   const f=await fixture(t)
-  const plan=await f.update({operation:'batch_edit',summary:'同步甲乙两章规则',edits:[{oldText:'旧甲',newText:'新甲'},{oldText:'旧乙',newText:'新乙'}]})
+  const plan=await f.propose({operation:'batch_edit',summary:'同步甲乙两章规则',edits:[{oldText:'旧甲',newText:'新甲'},{oldText:'旧乙',newText:'新乙'}]})
   assert.equal(plan.status,'pending_confirmation');assert.equal(plan.changeCount,2);assert.equal(plan.nextPreviewOffset,null)
   assert.equal(await f.read(),'# 甲\n旧甲\n# 乙\n旧乙')
   const rendered=f.tools.get('knowledge_note_update').output.render({},JSON.stringify(plan))[0].text
@@ -42,7 +126,7 @@ test('one multi-section proposal, one confirmation and one version increment wit
 
 test('version conflict never writes a partial batch',async t=>{
   const f=await fixture(t)
-  const plan=await f.update({operation:'batch_edit',edits:[{oldText:'旧甲',newText:'新甲'},{oldText:'旧乙',newText:'新乙'}]})
+  const plan=await f.propose({operation:'batch_edit',edits:[{oldText:'旧甲',newText:'新甲'},{oldText:'旧乙',newText:'新乙'}]})
   await f.provider.updateNoteContent(f.node.id,new TextEncoder().encode('外部新版本'))
   f.user('确认')
   await assert.rejects(()=>f.call('knowledge_note_confirm',{confirmationId:plan.confirmationId}),/变化/)
@@ -51,7 +135,7 @@ test('version conflict never writes a partial batch',async t=>{
 
 test('long preview is pageable and session-bound, missing pages cannot be silently confirmed',async t=>{
   const f=await fixture(t,'# 长章\n'+ '旧内容'.repeat(6000))
-  const plan=await f.update({operation:'replace_content',value:'# 长章\n'+ '新内容'.repeat(6000)})
+  const plan=await f.propose({operation:'replace_content',value:'# 长章\n'+ '新内容'.repeat(6000)})
   assert.ok(plan.nextPreviewOffset>0);assert.ok(plan.previewTotalChars>plan.preview.length)
   await assert.rejects(()=>f.call('knowledge_note_preview',{confirmationId:plan.confirmationId,offset:plan.previewTotalChars-1}),/不可跳过/)
   const other={...f.exec,agent:{session:{...f.exec.agent.session,id:'other'}}}
@@ -70,7 +154,7 @@ test('long preview is pageable and session-bound, missing pages cannot be silent
 test('rejected proposals do not write; replaced plans invalidate old confirmation IDs',async t=>{
   const f=await fixture(t)
   const args={operation:'batch_edit',edits:[{oldText:'旧甲',newText:'新甲'}]}
-  const first=await f.update(args),second=await f.update({...args,edits:[...args.edits,{oldText:'旧乙',newText:'新乙'}]})
+  const first=await f.propose(args),second=await f.propose({...args,edits:[...args.edits,{oldText:'旧乙',newText:'新乙'}]})
   await assert.rejects(()=>f.call('knowledge_note_confirm',{confirmationId:first.confirmationId}),/失效/)
   f.user('取消')
   await assert.rejects(()=>f.call('knowledge_note_confirm',{confirmationId:second.confirmationId}),/取消/)
@@ -79,7 +163,7 @@ test('rejected proposals do not write; replaced plans invalidate old confirmatio
 
 test('expired previews and aborted preview requests cannot be used to write',async t=>{
   const f=await fixture(t)
-  const plan=await f.update({operation:'batch_edit',edits:[{oldText:'旧甲',newText:'新甲'}]})
+  const plan=await f.propose({operation:'batch_edit',edits:[{oldText:'旧甲',newText:'新甲'}]})
   const controller=new AbortController();controller.abort()
   await assert.rejects(()=>f.call('knowledge_note_preview',{confirmationId:plan.confirmationId},{...f.exec,signal:controller.signal}),{name:'AbortError'})
   const now=Date.now();t.mock.method(Date,'now',()=>now+16*60_000)

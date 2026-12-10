@@ -274,3 +274,61 @@ test('daily progress history is paginated by the original recorded day and exclu
   assert.deepEqual(after.items.map(item => item.day), ['2026-11-17'])
   assert.equal(c.goalProgress(event.id, '2026-11-18').progress.revision, 2)
 })
+
+test('calendar priorities normalize persisted events, receipts and changes; lists rank before pagination', t => {
+  const c = fixture(t), day = '2026-11-17', requestId = randomUUID()
+  const low = create(c, { priority: 'low', day: '2026-11-16', endDay: '2026-11-18' }, requestId).event
+  // Simulate the three places a pre-upgrade create already persisted its old value.
+  c.db.prepare("UPDATE calendar_events SET body=json_set(body,'$.priority','low') WHERE id=?").run(low.id)
+  c.db.prepare("UPDATE calendar_changes SET body=json_set(body,'$.priority','low') WHERE event_id=?").run(low.id)
+  c.db.prepare("UPDATE calendar_requests SET result=json_set(result,'$.event.priority','low') WHERE id=?").run(requestId)
+  const normal = create(c).event, high = create(c, { priority: 'high' }).event
+  const urgent = create(c, { priority: 'P0' }).event, other = create(c, { priority: 'P1' }).event
+  assert.deepEqual(c.info().priorities, ['P0','P1','P2','P3'])
+  assert.equal(c.get(low.id).priority, 'P3')
+  assert.equal(c.changes(q()).changes[0].event.priority, 'P3')
+  const replay = create(c, { priority: 'low', day: '2026-11-16', endDay: '2026-11-18' }, requestId)
+  assert.equal(replay.replayed, true)
+  assert.equal(replay.event.priority, 'P3')
+  const page = options => range(c, { kind: 'goal', ...options }).items
+  assert.deepEqual(page({limit: 2}).map(e => e.id), [urgent.id, high.id])
+  assert.deepEqual(page({offset: 2}).map(e => e.priority), ['P1','P2','P3'])
+  assert.deepEqual(c.dayGoals(day, 'Asia/Shanghai').map(e => e.priority), ['P0','P1','P1','P2','P3'])
+  assert.deepEqual(calendarIcs(page({})).match(/PRIORITY:\d/g), ['PRIORITY:1','PRIORITY:3','PRIORITY:3','PRIORITY:5','PRIORITY:9'])
+  const ids = [low.id, normal.id, other.id, high.id, urgent.id]
+  const order = c.mutate('reorder', { requestId: randomUUID(), day, revision: 0, ids }).order
+  assert.deepEqual(order.ids, [urgent.id, other.id, high.id, normal.id, low.id])
+  update(c, low, { priority: 'P0' })
+  assert.deepEqual(applyGoalOrder(page({}), ids).map(e => e.id), [low.id, urgent.id, other.id, high.id, normal.id])
+  assert.throws(() => update(c, high, { priority: 'P9' }), /优先级/)
+})
+
+test('browser and unified AI calendar operations preserve legacy central writes and require P0 support', async t => {
+  const store = new Store(':memory:'); t.after(() => store.close())
+  const writes = []
+  let upgraded = false
+  const request = async (_connection, method, path, data) => {
+    if (path === '/calendar-info') return upgraded ? store.calendar.info() : { calendarId: 'old' }
+    assert.equal(method, 'POST')
+    const value = data.event ?? data.patch
+    assert.ok(['high','normal','low',...(upgraded ? ['P0'] : [])].includes(value.priority))
+    writes.push(value.priority)
+    return { event: { id: 'goal', ...value } }
+  }
+  const service = new JournalService(store, {}, async () => [], () => ({backend:'remote', remoteUrl:'https://calendar.example',remoteToken:'x'}), request)
+  const entry = knowledgeEntry(new Map(calendarTools((...args) => service.calendar(...args)).map(tool => [tool.name, tool])))
+  const exec = { agent: { session: { id: 'test' } }, signal: signal() }
+  const call = args => entry.execute({ action: 'call', tool: 'knowledge_calendar', arguments: args }, exec).then(JSON.parse)
+  assert.deepEqual((await call({ action:'info' })).priorities, ['P1','P2','P3'])
+  const create = priority => call({ action:'create', requestId:randomUUID(), event:{title:'test', day:'2026-11-17', priority} })
+  assert.equal((await create('P2')).event.priority, 'P2')
+  const patch = priority => service.browser('POST', '/calendar-update', {requestId:randomUUID(), id:'goal', revision:1, patch:{priority}})
+  assert.equal((await patch('P1')).event.priority, 'P1')
+  assert.equal((await create('low')).event.priority, 'P3')
+  await assert.rejects(create('P0'), /P0.*升级中央知识库/)
+  await assert.rejects(patch('P0'), /P0.*升级中央知识库/)
+  assert.deepEqual(writes, ['normal','high','low'])
+  upgraded = true
+  assert.equal((await create('P0')).event.priority, 'P0')
+  assert.deepEqual(writes, ['normal','high','low','P0'])
+})

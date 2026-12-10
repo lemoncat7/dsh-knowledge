@@ -9,7 +9,7 @@ test('multiple sections are located in original order and saved without altering
   assert.deepEqual(plan.preview.locations.map(x=>[x.section,x.startLine,x.endLine]),[['第一章',2,2],['第三章',7,7]])
   assert.equal(plan.preview.changeCount,2)
   for(const text of ['旧规则甲','新规则甲','旧规则乙','新规则乙','修改前','修改后'])assert.ok(plan.preview.text.includes(text))
-  assert.match(plan.summary,/一次确认、整体保存/)
+  assert.match(plan.summary,/整体保存/)
 })
 
 test('batch rejects missing, ambiguous, overlapping and dependent anchors before any write',()=>{
