@@ -25,7 +25,6 @@ await build({
     'react',
     'react/jsx-runtime',
     '@deepseek-ai/dsh-client-ui-primitives',
-    '@deepseek-ai/dsh-client-ui-settings-plugins/client',
   ],
   loader: { '.css': 'text' },
   banner: {

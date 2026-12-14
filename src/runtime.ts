@@ -100,6 +100,7 @@ export interface WebServerLike {
   register(route: {
     kind: 'exact' | 'prefix'
     path: string
+    auth?: 'anonymous' | 'required'
     handler(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse): void | Promise<void>
   }): () => void
 }

@@ -19,7 +19,14 @@ export function apply(ctx, config) {
     } catch { ctx.logger.warn('worklog: 工作素材保存失败，请检查数据库磁盘状态。') }
   })
   ctx.inject(['webServer'], injected => {
-    const remove = injected.webServer.register({ kind: 'prefix', path: '/worklog-control/v1', handler: handler(store, worker, request => ctx.connection.requestRejection(request), models, (...args) => service.browser(...args)) })
+    // Current Hosts pass the admitted Peer to the handler. Older ones verify
+    // the session cookie through Connection instead.
+    const authenticate = (request, peer) => {
+      if (peer) return peer.principal?.kind === 'owner' ? undefined : 403
+      if (typeof ctx.connection.requestRejection === 'function') return ctx.connection.requestRejection(request)
+      return 401
+    }
+    const remove = injected.webServer.register({ kind: 'prefix', path: '/worklog-control/v1', auth: 'required', handler: handler(store, worker, authenticate, models, (...args) => service.browser(...args)) })
     injected.effect(() => remove, 'worklog.http')
     for (const [file, type] of [['workspace.js', 'text/javascript'], ['workspace.css', 'text/css']]) {
       const asset = readFileSync(new URL(`./worklog/${file}`, import.meta.url))

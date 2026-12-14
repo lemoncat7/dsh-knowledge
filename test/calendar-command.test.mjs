@@ -1,8 +1,53 @@
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
 import test from 'node:test'
 import { Context, Service } from '@deepseek-ai/cordis'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
 import * as KnowledgePlugin from '../lib/index.js'
+
+test('worklog starts on a Peer-authenticating Host and requires an admitted owner for local data', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const routes = new Map()
+  class WebServer extends Service {
+    constructor(inner) { super(inner, 'webServer') }
+    register(route) { routes.set(route.path, route); return () => routes.delete(route.path) }
+  }
+  class Connection extends Service {
+    constructor(inner) { super(inner, 'connection') }
+  }
+  class Llm extends Service {
+    constructor(inner) { super(inner, 'llm') }
+    listProviders() { return [] }
+  }
+  class Tools extends Service {
+    constructor(inner) { super(inner, 'tools') }
+    register() { return () => {} }
+  }
+  for (const plugin of [WebServer, Connection, Llm, Tools]) await ctx.plugin(plugin).await()
+  await ctx.plugin(KnowledgePlugin, { backend: 'local', databasePath: ':memory:', extractionEnabled: false }).await()
+  assert.ok(routes.has('/worklog-assets/workspace.js'))
+  assert.ok(routes.has('/worklog-assets/workspace.css'))
+  const route = routes.get('/worklog-control/v1')
+  assert.equal(route?.auth, 'required')
+  let peer
+  const server = createServer((req, res) => route.handler(req, res, peer))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)) })
+  const get = (path, extra = {}) => fetch(`http://127.0.0.1:${server.address().port}/worklog-control/v1${path}`, {
+    headers: { 'x-dsh-worklog-client': 'workspace', ...extra },
+  })
+  assert.equal((await get('/state')).status, 401)
+  peer = { principal: { kind: 'guest' } }
+  assert.equal((await get('/state')).status, 403)
+  peer = { principal: { kind: 'owner' } }
+  assert.equal((await get('/state', { origin: 'https://other.example' })).status, 403)
+  const info = await (await get('/calendar-info')).json()
+  assert.ok(info.calendarId)
+  const state = await (await get('/state')).json()
+  assert.match(state.today, /^\d{4}-\d{2}-\d{2}$/)
+  assert.equal((await get('/day-summary?day=' + state.today)).status, 200)
+})
 
 test('native /knowable-goal submits exactly one user message to the invoking session and exposes the calendar workflow', async t => {
   const ctx = new Context()

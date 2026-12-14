@@ -44,6 +44,9 @@ export function registerKnowledgeApi(
   return webServer.register({
     kind: 'prefix',
     path: prefix,
+    // The published API verifies its own scoped knowledge tokens and share links.
+    // Only the local management surface uses the Host login.
+    auth: options.authMode === 'same-origin' ? 'required' : 'anonymous',
     handler: async (req, res) => {
       try {
         await dispatch(provider, prefix, options, req, res)

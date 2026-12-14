@@ -119,8 +119,7 @@ export function apply(ctx: Context, config: KnowledgeConfig): void {
   let connectionChanging = false
   let journalRuntime: JournalRuntime | undefined
   ctx.inject?.(['connection'], journal => {
-    const connection = journal.get('connection') as { requestRejection?: unknown } | undefined
-    if (typeof connection?.requestRejection !== 'function') return
+    if (!journal.get('connection')) return
     const base = resolved.databasePath || resolved.connectionPath
     if (!base) return
     const legacy = join(dirname(dirname(base)), 'worklog', 'worklog.sqlite')

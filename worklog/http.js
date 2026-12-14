@@ -25,7 +25,7 @@ async function body(req) {
   try { const data = JSON.parse(Buffer.concat(chunks).toString()); if (!data || Array.isArray(data) || typeof data !== 'object') throw 0; return data } catch { throw fail('请求必须是 JSON 对象') }
 }
 export function handler(store, worker, authenticate = () => 401, models = async () => [], dispatch) {
-  return async (req, res) => {
+  return async (req, res, peer) => {
     try {
       authorize(req)
       // Desktop's exact custom origin was checked above. Adapt only its
@@ -33,7 +33,7 @@ export function handler(store, worker, authenticate = () => 401, models = async 
       const request = req.headers.origin === 'dsh-app://app'
         ? { headers: { ...req.headers, origin: `http://${req.headers.host}`, 'sec-fetch-site': 'same-origin' } }
         : req
-      const rejection = authenticate(request)
+      const rejection = authenticate(request, peer)
       if (rejection !== undefined) throw fail(rejection === 401 ? '请重新登录 DSH 后打开工作记录' : 'DSH 拒绝此请求来源', rejection)
       const url = new URL(req.url, 'http://localhost'), path = url.pathname.slice('/worklog-control/v1'.length)
       let result

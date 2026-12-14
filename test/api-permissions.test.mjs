@@ -21,7 +21,7 @@ test('public API routes enforce the read/propose/write/admin capability matrix',
   const tokens = Object.fromEntries(LEVELS.map(level => [level, provider.createApiToken(level, [level]).token]))
   let handler
   const ctx = {
-    webServer: { register(route) { handler = route.handler; return () => {} } },
+    webServer: { register(route) { assert.equal(route.auth, 'anonymous'); handler = route.handler; return () => {} } },
     get() { return undefined },
   }
   registerKnowledgeApi(ctx, provider, '/knowledge-api/v1')

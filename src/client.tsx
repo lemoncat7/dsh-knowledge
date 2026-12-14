@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { activatePluginWorkspace, observePluginWorkspace } from './workspace-ownership.js'
@@ -41,6 +41,13 @@ import {
   KNOWLEDGE_THEME_READY_MESSAGE,
   type ThemeSnapshotLike,
 } from './theme-bridge.js'
+
+// DSH 0.3 provides this keyed slot. The 0.2 build types only declare the legacy tab.
+declare module '@deepseek-ai/dsh-client-ui-slots' {
+  interface SlotMap {
+    'plugins.bundle.config': { kind: 'keyed'; scope: 'root'; owner: { readonly view: 'page' | 'summary' } }
+  }
+}
 
 const PLUGIN_ID = '@lemoncat7/dsh-knowledge'
 const STYLE_ID = `${PLUGIN_ID}/client`
@@ -96,8 +103,10 @@ export function apply(ctx: ClientContext): void {
     order: 21, // Immediately after the appearance entry (order 20).
   }, props => <KnowledgeLauncher {...props} workspace={workspace} activity={activity!} docked={supportsDockedPanels(ctx)} />))
 
-  // DSH 0.1.7 retired `settings.plugin.item`; `settings.plugins.tab` exists on
-  // both host generations and hosts the same connection card as one tab.
+  ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+    name: 'plugins.bundle.config',
+    key: PLUGIN_ID,
+  }, KnowledgeConnectionCard))
   ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
     name: 'settings.plugins.tab',
     id: 'knowledge',
@@ -220,7 +229,7 @@ function KnowledgeConnectionCard() {
   const [current, setCurrent] = useState<KnowledgeConnectionView>()
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadError, setLoadError] = useState('')
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(true)
   const [backend, setBackend] = useState<'local' | 'remote'>('local')
   const [remoteUrl, setRemoteUrl] = useState('')
   const [remoteToken, setRemoteToken] = useState('')
@@ -306,7 +315,7 @@ function KnowledgeConnectionCard() {
   }
 
   return (
-    <li className={`dsh-plugin-settings dsh-knowledge-settings-card${open ? ' dsh-knowledge-settings-card--open' : ''}`}>
+    <section className={`dsh-plugin-settings dsh-knowledge-settings-card${open ? ' dsh-knowledge-settings-card--open' : ''}`}>
       <button type="button" className="dsh-knowledge-settings-header" aria-expanded={open} onClick={() => { setOpen(value => !value) }}>
         <span><strong>知识库连接</strong><small>选择本机知识库，或连接一台中央 DSH 知识库</small></span>
         <span className="dsh-knowledge-settings-summary">{loadState === 'loading' ? '读取中' : loadState === 'error' ? '连接入口' : current?.backend === 'remote' ? '远程' : '本地'}<i aria-hidden="true" /></span>
@@ -351,7 +360,7 @@ function KnowledgeConnectionCard() {
           </div>
         </>}
       </div>}
-    </li>
+    </section>
   )
 }
 
