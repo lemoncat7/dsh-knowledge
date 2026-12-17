@@ -41,7 +41,6 @@ export function applyKnowledgeTextEdits(
   if (addition) body = mergeKnowledgeBodies(body, addition)
   const normalized = body.trim()
   if (normalized.length === 0) return { ok: false, reason: 'revision would leave the document empty' }
-  if (normalized.length > 50_000) return { ok: false, reason: 'revision would exceed the 50000 character document limit' }
   return { ok: true, body: normalized }
 }
 

@@ -3,6 +3,7 @@ import {handleNoteWorkspace,type NoteWorkspace} from './notes/workspace-http.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { KnowledgeConnectionSettings } from './connection.js'
 import type { RuntimeContextLike } from './runtime.js'
+import { DOCUMENT_REQUEST_BYTES } from './knowledge-body.js'
 
 const MAX_JSON_REQUEST_BYTES = 1_048_576
 const MAX_JSON_RESPONSE_BYTES = 10_485_760
@@ -89,7 +90,8 @@ async function dispatch(
   const base = settings.remoteUrl.endsWith('/') ? settings.remoteUrl : `${settings.remoteUrl}/`
   const target = new URL(`${relative}${incoming.search}`, base)
   const noteContentRoute = relative.startsWith('notes/files') || /notes\/[^/]+\/(?:content|versions\/\d+\/content)(?:\?|$)/.test(relative)
-  const body = method === 'GET' ? undefined : await readBody(req, noteContentRoute ? MAX_NOTE_FILE_BYTES : MAX_JSON_REQUEST_BYTES)
+  const documentRoute = /^(?:entries(?:\/[^/]+)?|candidates(?:\/direct|\/[^/]+\/review)?)\/?$/u.test(relative)
+  const body = method === 'GET' ? undefined : await readBody(req, noteContentRoute ? MAX_NOTE_FILE_BYTES : documentRoute ? DOCUMENT_REQUEST_BYTES : MAX_JSON_REQUEST_BYTES)
   const controller = new AbortController()
   const abort = () => { controller.abort() }
   req.once('aborted', abort)

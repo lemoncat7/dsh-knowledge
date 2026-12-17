@@ -53,6 +53,11 @@ const DOCUMENT_STATE_LABELS = { open: '进行中', resolved: '已解决', comple
 const DOCUMENT_LAYOUT_KEY = 'dsh-knowledge.document-layout'
 const KNOWLEDGE_DOCUMENT_DRAG_TYPE = 'application/x-dsh-knowledge-document-id'
 const NOTE_MAX_FILE_SIZE = 64 * 1024 * 1024
+const AUTO_BODY_CHARS = Number(document.querySelector('meta[name="dsh-knowledge-auto-chars"]')?.content)
+function bodySizeLabel(text) {
+  const length = text.trim().length
+  return `${length.toLocaleString('zh-CN')} 字符${length > AUTO_BODY_CHARS ? ' · 超出自动回写上限，可手动保存' : ''}`
+}
 const pageParams = new URLSearchParams(location.search)
 if (!pageParams.has('citation') && location.pathname.startsWith(`${WEB_PATH.replace(/\/$/, '')}/cite/`)) {
   try { pageParams.set('citation', decodeURIComponent(location.pathname.split('/cite/').slice(1).join('/cite/'))) }
@@ -61,7 +66,7 @@ if (!pageParams.has('citation') && location.pathname.startsWith(`${WEB_PATH.repl
 const initialKnowledgeBaseId = pageParams.get('knowledgeBaseId')?.trim() || ''
 const initialDocumentId = pageParams.get('documentId')?.trim() || ''
 let pendingCitation = pageParams.get('citation')
-const initialView = ['notes', 'writeback', 'worklog', 'calendar', 'recall'].includes(pageParams.get('view')) ? pageParams.get('view') : 'entries'
+const initialView = ['notes', 'writeback', 'candidates', 'worklog', 'calendar', 'recall'].includes(pageParams.get('view')) ? pageParams.get('view') : 'entries'
 const initialNoteId = pageParams.get('noteId')?.trim() || ''
 const mountContext = {
   sessionId: pageParams.get('sessionId')?.trim() || '',
@@ -2069,6 +2074,7 @@ function renderNoteEditor(workspace, editor, base) {
       element('p', {}, readOnly ? '这个知识库已归档，当前只能阅读已有文档。' : '文档保存后会立即参与当前知识库的搜索与召回。'),
       !readOnly ? actionButton('新建文档', () => { void startBlankDocument(workspace, view.knowledgeBaseId || state.knowledgeBases.find(item => item.status === 'active')?.id) }, 'primary') : null,
     ))
+  const bodySize = element('span', { class: 'note-format-hint knowledge-body-size', title: `自动回写上限 ${AUTO_BODY_CHARS} 个字符，超出后逐条审核` }, bodySizeLabel(editor.body))
   const saveShortcut = event => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === 's') {
       event.preventDefault()
@@ -2099,7 +2105,7 @@ function renderNoteEditor(workspace, editor, base) {
   if (editable) mountMarkdownEditor(body, {
     markdown: editor.body,
     label: '编辑知识文档正文',
-    onChange: value => update('body', value),
+    onChange: value => { update('body', value); bodySize.textContent = bodySizeLabel(value) },
     onSave: () => { void saveDocumentEditor(workspace).then(saved => { if (saved) renderShell() }) },
   })
   return element('main', { class: 'note-editor', 'aria-label': '文档编辑器' },
@@ -2151,7 +2157,8 @@ function renderNoteEditor(workspace, editor, base) {
       finalized || readOnly ? null : element('label', { class: 'note-tags-field' }, element('span', {}, '标签'), element('input', {
         value: editor.tagsText, placeholder: '用逗号分隔', onInput: event => update('tagsText', event.target.value),
       })),
-      editable ? element('span', { class: 'note-format-hint' }, 'Markdown · Ctrl/⌘ S 保存') : null,
+      editable ? bodySize : null,
+      editable ? element('span', { class: 'note-format-hint knowledge-save-hint' }, 'Markdown · Ctrl/⌘ S 保存') : null,
     ),
   )
 }
@@ -4222,11 +4229,11 @@ function renderCandidates() {
   const pendingCount = state.candidatePage.counts?.pending ?? 0
   return element('section', { class: 'candidate-page', 'aria-labelledby': 'candidates-heading' },
     element('div', { class: 'section-heading' },
-      element('div', {}, element('h2', { id: 'candidates-heading' }, 'AI 提取候选'), element('p', {}, '审核写入、模型推断、低置信度结果和冲突项会在这里等待确认；只有高置信度且证据明确的结果才能直接写入。')),
+      element('div', {}, element('h2', { id: 'candidates-heading' }, 'AI 提取候选'), element('p', {}, '审核写入、模型推断和低置信度结果会在这里等待确认。超限和冲突项需要逐条处理。')),
       element('div', { class: 'candidate-heading-actions' },
         state.candidateStatus === 'pending' ? actionButton(state.candidateBatchRunning ? '正在通过…' : '一键通过', openBulkApprove, 'primary', {
           disabled: state.candidateBatchRunning || pendingCount === 0,
-          title: pendingCount === 0 ? '当前没有待审核候选' : '分批通过新增与可安全合并项，冲突项会保留',
+          title: pendingCount === 0 ? '当前没有待审核候选' : '分批通过可安全写入的候选，跳过超限和冲突项',
           'aria-busy': String(state.candidateBatchRunning),
         }) : null,
         element('div', { class: 'tabs', role: 'tablist', 'aria-label': '候选状态' }, statuses.map(([value, label]) => element('button', {
@@ -4254,6 +4261,7 @@ function renderCandidateCard(candidate) {
         element('div', {},
           badge(knowledgeBaseName(candidate.draft.knowledgeBaseId)), ' ',
           badge(ACTION_LABELS[candidate.action], candidate.action === 'conflict' ? 'warning' : 'accent'), ' ',
+          pending && candidate.reviewNote ? badge('超出自动回写上限', 'warning') : null,
           candidate.change?.kind === 'finalize' ? badge(candidate.change.state === 'resolved' ? '标记已解决' : '标记收集完成', 'warning') : candidate.change?.kind === 'revise' ? badge('原文修订', 'warning') : candidate.change?.kind === 'append' ? badge('内容补充') : null, ' ',
           badge(TYPE_LABELS[candidate.draft.type]), ' ',
           candidate.draft.source?.evidence ? badge(EVIDENCE_LABELS[candidate.draft.source.evidence] || candidate.draft.source.evidence) : null),
@@ -4276,7 +4284,7 @@ function renderCandidateCard(candidate) {
           element('p', {}, candidate.reason || '未提供判断说明'),
         ),
         candidate.reviewNote ? element('section', {},
-          element('strong', {}, '审核备注'),
+          element('strong', {}, pending ? '需要单独确认' : '审核备注'),
           element('p', {}, candidate.reviewNote),
         ) : null,
       ),
@@ -4331,9 +4339,11 @@ function renderCandidateDiff(candidate, target) {
   const targetLabel = candidate.action === 'create'
     ? candidate.draft.title
     : `${target.title} · 当前版本 ${target.version}`
+  const previewSize = candidate.status === 'pending' && candidate.reviewNote
+    ? ` · 当前预览 ${review.after.length.toLocaleString('zh-CN')} 字符` : ''
   return element('section', { class: `candidate-change is-${candidate.action}`, 'aria-label': title },
     element('div', { class: 'candidate-change-heading' },
-      element('div', {}, element('strong', {}, title), element('small', {}, targetLabel)),
+      element('div', {}, element('strong', {}, title), element('small', {}, targetLabel + previewSize)),
       element('div', { class: 'diff-summary', 'aria-label': `新增 ${review.diff.additions} 行，删除 ${review.diff.deletions} 行，未变更 ${review.diff.unchanged} 行` },
         element('span', { class: 'diff-stat additions' }, `+${review.diff.additions}`),
         element('span', { class: 'diff-stat deletions' }, `-${review.diff.deletions}`),
@@ -4341,18 +4351,37 @@ function renderCandidateDiff(candidate, target) {
       ),
     ),
     review.diff.simplified ? element('div', { class: 'diff-notice' }, '文档变更较大，已使用简化差异视图。合并内容不受影响。') : null,
-    element('div', { class: 'diff-viewer', role: 'table', 'aria-label': `${title}逐行差异` },
-      element('div', { class: 'diff-column-headings', role: 'row' },
-        element('span', { role: 'columnheader' }, '旧'),
-        element('span', { role: 'columnheader' }, '新'),
-        element('span', { 'aria-hidden': 'true' }),
-        element('span', { role: 'columnheader' }, '正文'),
-      ),
-      review.displayLines.length
-        ? review.displayLines.map(renderDiffLine)
-        : element('div', { class: 'diff-empty' }, '正文为空，没有可写入的差异。'),
-    ),
+    renderCandidateDiffPages(title, review.displayLines),
   )
+}
+
+function renderCandidateDiffPages(title, lines) {
+  const pageSize = 250
+  const viewer = element('div', { class: 'diff-viewer', role: 'table', 'aria-label': `${title}逐行差异` },
+    element('div', { class: 'diff-column-headings', role: 'row' },
+      element('span', { role: 'columnheader' }, '旧'),
+      element('span', { role: 'columnheader' }, '新'),
+      element('span', { 'aria-hidden': 'true' }),
+      element('span', { role: 'columnheader' }, '正文'),
+    ),
+    lines.length ? lines.slice(0, pageSize).map(renderDiffLine)
+      : element('div', { class: 'diff-empty' }, '正文为空，没有可写入的差异。'),
+  )
+  if (lines.length <= pageSize) return viewer
+  const total = Math.ceil(lines.length / pageSize)
+  let page = 1
+  const position = element('span', { 'aria-live': 'polite' }, `1 / ${total}`)
+  const previous = actionButton('上一页', () => show(page - 1), 'small', { disabled: true })
+  const next = actionButton('下一页', () => show(page + 1), 'small')
+  function show(value) {
+    page = value
+    viewer.replaceChildren(viewer.firstElementChild, ...lines.slice((page - 1) * pageSize, page * pageSize).map(renderDiffLine))
+    viewer.scrollTop = 0
+    previous.disabled = page === 1
+    next.disabled = page === total
+    position.textContent = `${page} / ${total}`
+  }
+  return [viewer, element('div', { class: 'diff-pager', role: 'group', 'aria-label': '差异分页' }, previous, position, next)]
 }
 
 function renderDiffLine(line) {
@@ -4394,6 +4423,12 @@ function renderCandidateMetadataChanges(candidate, target) {
 }
 
 function candidatePrimaryAction(candidate) {
+  if (candidate.status === 'pending' && candidate.reviewNote && candidate.action !== 'conflict') {
+    return {
+      label: candidate.action === 'create' ? '允许写入' : candidate.change?.kind === 'revise' ? '允许修改' : '允许追加',
+      editLabel: '编辑后写入',
+    }
+  }
   if (candidate.change?.kind === 'group') return { label: '确认调整分组', manualOnly: candidate.action === 'conflict' }
   if (candidate.change?.kind === 'finalize') return { label: candidate.change.state === 'resolved' ? '确认标记已解决' : '确认收集完成', manualOnly: candidate.action === 'conflict' }
   if (candidate.action === 'create') return { label: '写入新文档', editLabel: '编辑后写入' }
@@ -4814,7 +4849,10 @@ function openEntryEditor(entry, candidate) {
   }
   const form = element('form', { class: 'form-grid' })
   const title = formField('标题', 'input', source.title, { required: true, maxlength: 200, placeholder: '一句话说明这条知识' })
-  const body = formField('正文', 'textarea', source.body, { required: true, maxlength: 50000, placeholder: '写下可在未来对话中复用的内容' })
+  const body = formField('正文', 'textarea', source.body, { required: true, placeholder: '写下可在未来对话中复用的内容' })
+  const bodySize = element('span', { class: 'field-hint' }, bodySizeLabel(source.body))
+  body.wrapper.append(bodySize)
+  body.input.addEventListener('input', () => { bodySize.textContent = bodySizeLabel(body.input.value) })
   const type = selectField('类型', TYPES.map(value => ({ value, label: TYPE_LABELS[value] })), source.type)
   const activeBases = state.knowledgeBases.filter(base => base.status === 'active')
   const selectedBaseId = source.knowledgeBaseId || activeBases[0]?.id || 'default'
@@ -4872,14 +4910,19 @@ function openEntryEditor(entry, candidate) {
       confidence: Number(confidenceInput.value),
       ...(source.source ? { source: source.source } : {}),
     }
-    if (candidate) await api(`candidates/${encodeURIComponent(candidate.id)}/review`, {
-      method: 'POST', body: {
-        decision: 'approve', draft,
-        ...(candidateTarget?.version ? { expectedVersion: candidateTarget.version } : {}),
-        ...(candidate.action === 'conflict' ? { resolution: 'merge' } : {}),
-      },
-    })
-    else if (entry) await api(`entries/${encodeURIComponent(entry.id)}`, { method: 'PUT', body: { draft } })
+    if (candidate) {
+      const reviewed = await api(`candidates/${encodeURIComponent(candidate.id)}/review`, {
+        method: 'POST', body: {
+          decision: 'approve', draft,
+          ...(candidateTarget?.version ? { expectedVersion: candidateTarget.version } : {}),
+          ...(candidate.action === 'conflict' ? { resolution: 'merge' } : {}),
+        },
+      })
+      if (reviewed.status === 'pending') {
+        await refreshPendingReview(reviewed)
+        return true
+      }
+    } else if (entry) await api(`entries/${encodeURIComponent(entry.id)}`, { method: 'PUT', body: { draft } })
     else await api('entries', { method: 'POST', body: { draft } })
     showToast(candidate ? candidate.action === 'create' ? '新文档已写入。' : '文档修订已保存。' : '知识已保存。')
     state.stats = null
@@ -4934,12 +4977,21 @@ function modelRouteFields(currentProvider, currentModel) {
   return { provider, model }
 }
 
+async function refreshPendingReview(reviewed) {
+  state.stats = null
+  await navigate('candidates')
+  showToast(reviewed.reviewNote ? '合并后正文超限，改动已保留，请单独确认。' : '审核期间知识已变化，候选已转为冲突项，请比较后重新确认。')
+}
+
 async function reviewCandidate(candidate, decision, resolution) {
   const approve = decision === 'approve'
   const action = candidatePrimaryAction(candidate)
+  const expectedVersion = approve && candidate.reviewNote && candidate.targetId ? state.candidateTargets.get(candidate.targetId)?.version : undefined
   const title = approve ? `${action.label}？` : '拒绝这条候选？'
   const message = !approve
     ? '拒绝后会保留审核记录，但不会进入知识库。'
+    : candidate.reviewNote
+      ? `${candidate.reviewNote} 本次确认仅对当前候选生效。`
     : candidate.change?.kind === 'group'
       ? `确认后仅将文档归入“${candidate.change.group}”，不修改正文或完成状态。`
     : candidate.change?.kind === 'finalize'
@@ -4959,13 +5011,10 @@ async function reviewCandidate(candidate, decision, resolution) {
     confirmLabel: approve ? action.label : '确认拒绝', danger: !approve,
     onConfirm: async () => {
       const reviewed = await api(`candidates/${encodeURIComponent(candidate.id)}/review`, {
-        method: 'POST', body: { decision, ...(resolution ? { resolution } : {}) },
+        method: 'POST', body: { decision, ...(resolution ? { resolution } : {}), ...(expectedVersion ? { expectedVersion } : {}) },
       })
-      if (approve && reviewed.status === 'pending' && reviewed.action === 'conflict') {
-        showToast('审核期间知识已变化，候选已转为冲突项，请比较后重新确认。')
-        state.stats = null
-        await navigate('candidates')
-        return
+      if (approve && reviewed.status === 'pending') {
+        return refreshPendingReview(reviewed)
       }
       showToast(approve ? candidate.change?.kind === 'finalize' ? (candidate.change.state === 'resolved' ? '文档已标记解决。' : '文档已标记收集完成。') : candidate.action === 'create' ? '新文档已写入。' : candidate.change?.kind === 'revise' ? '原文已修订。' : '内容已补充。' : '候选已拒绝。')
       state.stats = null
@@ -4984,7 +5033,7 @@ function openBulkApprove() {
     class: 'bulk-review-status', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', hidden: true,
   }, summary, detail, metrics)
   const body = element('div', { class: 'bulk-review-confirm' },
-    element('p', {}, '将分批通过待审核中的新增与可安全合并项。冲突项、目标不可用项，以及审核期间发生变化的候选会保留，供你逐条处理。'),
+    element('p', {}, '将分批通过可安全写入的候选。超出自动回写上限、内容冲突或目标不可用的候选会保留，供你逐条处理。'),
     element('div', { class: 'bulk-review-safety' },
       element('strong', {}, '不会自动处理冲突'),
       element('span', {}, '同一文档的候选会按时间顺序写入，避免并发覆盖。'),
@@ -5031,7 +5080,7 @@ function openBulkApprove() {
         if (totals.remainingReviewable > 0) throw new Error('待审核候选过多，本次处理已达到安全上限，请再次执行。')
         summary.textContent = totals.approved > 0 ? `已通过 ${totals.approved} 条候选` : '没有可自动通过的候选'
         detail.textContent = totals.remainingManual > 0
-          ? `仍有 ${totals.remainingManual} 条冲突或失败项保留，需逐条确认。`
+          ? `仍有 ${totals.remainingManual} 条候选需逐条确认。`
           : '待审核队列已处理完成。'
         state.stats = null
         await loadCandidates()

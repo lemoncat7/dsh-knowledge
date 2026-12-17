@@ -10,6 +10,7 @@ import { apply as registerWorklog, type JournalRuntime } from './worklog-runtime
 import { assertKnowledgeBrowserRequest, LOCAL_MANAGEMENT_API_PREFIX, registerKnowledgeApi } from './api.js'
 import { registerKnowledgeActivityControl } from './activity-control.js'
 import { registerWritebackControl } from './writeback/control.js'
+import { describeWritebackError } from './writeback/errors.js'
 import { registerWritebackLive } from './writeback/live-control.js'
 import {
   connectionSettingsBase,
@@ -485,7 +486,7 @@ function statusFromExtractionResult(result: Awaited<ReturnType<ExtractionCoordin
 function statusFromExtractionJob(job: ExtractionJobRecord, retryable: boolean): WritebackStatus {
   if (job.status === 'running') return { status: 'running', summary: '知识库回写 · 正在处理', retryable: false }
   if (job.status === 'failed') return {
-    status: 'failed', summary: '知识库回写 · 失败', error: job.lastError ?? '知识库回写失败', retryable,
+    status: 'failed', summary: '知识库回写 · 失败', error: describeWritebackError(job.lastError ?? '知识库回写失败'), retryable,
   }
   const completion = job.completion
   if (completion === undefined) return {

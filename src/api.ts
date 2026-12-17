@@ -1,6 +1,8 @@
 import { normalizeWritebackFrequency } from './service-settings.js'
 import {handleNoteWorkspace,type NoteWorkspace} from './notes/workspace-http.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { randomUUID } from 'node:crypto'
+import { DOCUMENT_REQUEST_BYTES } from './knowledge-body.js'
 import {
   DEFAULT_KNOWLEDGE_BASE_ID, isKnowledgeType, normalizeDraft, normalizeKnowledgeBaseDraft,
   normalizeKnowledgeMountDraft, type CandidateProposal, type KnowledgeBaseDraft, type KnowledgeDraft,
@@ -51,7 +53,7 @@ export function registerKnowledgeApi(
       try {
         await dispatch(provider, prefix, options, req, res)
       } catch (error) {
-        sendError(res, error)
+        sendError(res, error, ctx.logger)
       }
     },
   })
@@ -630,7 +632,7 @@ async function dispatch(
     }
     if (method === 'POST' && segments.length === 1) {
       requirePermission(actor.permissions, 'write')
-      const body = await readObject(req)
+      const body = await readObject(req, DOCUMENT_REQUEST_BYTES)
       return sendJson(res, 201, await provider.create(parseDraft(body.draft)))
     }
     const id = segments[1]
@@ -673,7 +675,7 @@ async function dispatch(
     }
     if (id !== undefined && method === 'PUT' && segments.length === 2) {
       requirePermission(actor.permissions, 'write')
-      const body = await readObject(req)
+      const body = await readObject(req, DOCUMENT_REQUEST_BYTES)
       const expectedVersion = body.expectedVersion === undefined ? undefined : boundedInteger(body.expectedVersion, 'expectedVersion', 1, 1, Number.MAX_SAFE_INTEGER)
       return sendJson(res, 200, await provider.update(id, parseDraft(body.draft), undefined, expectedVersion))
     }
@@ -699,9 +701,7 @@ async function dispatch(
       if (status !== 'pending' && status !== 'approved' && status !== 'rejected') throw httpError(400, 'invalid candidate status')
       const limit = integerParam(url, 'limit', 50, 1, 100)
       if (url.searchParams.get('paged') === '1') {
-        const page = provider.candidatePage(status, limit, url.searchParams.get('cursor') || undefined)
-        const targetIds = page.items.flatMap(candidate => candidate.targetId ? [candidate.targetId] : [])
-        return sendJson(res, 200, { ...page, targets: url.searchParams.get('includeTargets') === '1' ? provider.entriesByIds(targetIds) : [] })
+        return sendJson(res, 200, provider.candidatePage(status, limit, url.searchParams.get('cursor') || undefined, url.searchParams.get('includeTargets') === '1'))
       }
       const candidates = await provider.listCandidates(status, limit)
       if (url.searchParams.get('includeTargets') !== '1') return sendJson(res, 200, candidates)
@@ -710,13 +710,13 @@ async function dispatch(
     }
     if (method === 'POST' && segments.length === 1) {
       requirePermission(actor.permissions, 'propose')
-      const body = await readObject(req)
+      const body = await readObject(req, DOCUMENT_REQUEST_BYTES)
       return sendJson(res, 201, await provider.propose(parseProposal(body.proposal), optionalString(body.sourceKey)))
     }
     if (method === 'POST' && segments[1] === 'direct' && segments.length === 2) {
       requirePermission(actor.permissions, 'propose')
       requirePermission(actor.permissions, 'write')
-      const body = await readObject(req)
+      const body = await readObject(req, DOCUMENT_REQUEST_BYTES)
       return sendJson(res, 200, await provider.writeDirect(parseProposal(body.proposal), optionalString(body.sourceKey)))
     }
     if (method === 'POST' && segments[1] === 'bulk-review' && segments.length === 2) {
@@ -729,7 +729,7 @@ async function dispatch(
     }
     if (method === 'POST' && segments[1] !== undefined && segments[2] === 'review' && segments.length === 3) {
       requirePermission(actor.permissions, 'write')
-      const body = await readObject(req)
+      const body = await readObject(req, DOCUMENT_REQUEST_BYTES)
       return sendJson(res, 200, await provider.review(segments[1], parseReview(body)))
     }
   }
@@ -822,6 +822,7 @@ function parseExtractionCompletion(value: unknown): ExtractionJobCompletion {
         documentTitle: string(destination.documentTitle, `destinations[${index}].documentTitle`, 500),
         ...destination.documentPath === undefined ? {} : { documentPath: string(destination.documentPath, `destinations[${index}].documentPath`, 1000) },
         disposition: destination.disposition,
+        ...(destination.disposition === 'pending-review' && destination.reviewReason === 'body-length' ? { reviewReason: 'body-length' as const } : {}),
         ...destination.documentState === 'resolved' || destination.documentState === 'complete' ? { documentState: destination.documentState } : {},
       }
     }),
@@ -957,15 +958,16 @@ function requirePermission(permissions: TokenPermission[], required: TokenPermis
   if (!permissions.includes(required)) throw httpError(403, `token lacks ${required} permission`)
 }
 
-async function readObject(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readObject(req: IncomingMessage, maximum = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
   const declared = Number(req.headers['content-length'] ?? 0)
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) throw httpError(413, 'request body is too large')
+  const tooLarge = () => httpError(413, `请求数据超过 ${maximum / 1048576} MiB，请拆分内容后再提交。`)
+  if (Number.isFinite(declared) && declared > maximum) throw tooLarge()
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     size += buffer.length
-    if (size > MAX_BODY_BYTES) throw httpError(413, 'request body is too large')
+    if (size > maximum) throw tooLarge()
     chunks.push(buffer)
   }
   try {
@@ -1199,16 +1201,30 @@ function sendOpaqueFile(
   res.end(content)
 }
 
-function sendError(res: ServerResponse, error: unknown): void {
+function sendError(res: ServerResponse, error: unknown, logger: RuntimeContextLike['logger']): void {
   const status = statusOf(error)
-  const message = error instanceof Error ? error.message : 'internal knowledge API error'
-  sendJson(res, status, { error: status >= 500 ? 'internal knowledge API error' : message, code: codeOf(error),
+  if (status >= 500) {
+    const requestId = randomUUID()
+    const code = codeOf(error)
+    const sqlite = code === 'ERR_SQLITE_ERROR' && isRecord(error) && typeof error.errcode === 'number' ? error.errcode & 255 : 0
+    const hint = code === 'ENOSPC' || sqlite === 13 ? '知识库存储空间不足，请清理服务端磁盘后重试。'
+      : code === 'EROFS' || code === 'EACCES' || sqlite === 8 ? '知识库无法写入，请检查服务端目录和数据库的写入权限。'
+      : sqlite === 5 || sqlite === 6 ? '知识库数据库正忙，请稍后重试。'
+      : '知识库服务内部错误，请使用错误编号查询服务端日志。'
+    // Never record request bodies, URLs, SQL, or raw exception messages.
+    const location = error instanceof Error ? error.stack?.match(/\/(?:lib|src)\/([\w/-]+\.[jt]s:\d+:\d+)/u)?.[1] : undefined
+    const cause = /^(?:ERR_SQLITE_ERROR|ENOSPC|EROFS|EACCES|EIO|ENOENT)$/u.test(code) ? code : 'INTERNAL'
+    logger?.error?.(`dsh-knowledge: requestId=${requestId} HTTP ${status} ${cause} sqlite=${sqlite} at ${location ?? 'unknown'}`)
+    return sendJson(res, status, { error: `${hint}（错误编号 ${requestId}）`, code: cause, requestId })
+  }
+  sendJson(res, status, { error: error instanceof Error ? error.message : '知识库请求失败', code: codeOf(error),
     ...(isRecord(error) && error.code === 'PRIVATE_SHARE_CONFIRMATION_REQUIRED' && typeof error.origin === 'string' ? { origin: error.origin } : {}),
   })
 }
 
 function statusOf(error: unknown): number {
   if (isRecord(error) && typeof error.status === 'number') return error.status
+  if (isRecord(error) && error.code === 'BAD_REQUEST') return 400
   if (isRecord(error) && error.code === 'NOT_FOUND') return 404
   if (isRecord(error) && error.code === 'CONFLICT') return 409
   if (error instanceof Error && /UNIQUE constraint failed/.test(error.message)) return 409

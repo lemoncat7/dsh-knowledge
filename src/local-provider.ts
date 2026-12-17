@@ -57,6 +57,7 @@ import { knowledgeDocumentPath } from './documents/path.js'
 import { KnowledgeDocumentStore } from './documents/store.js'
 import { enqueueDocumentProjection } from './documents/projection-queue.js'
 import { applyKnowledgeTextEdits, mergeKnowledgeBodies } from './knowledge-merge.js'
+import { AUTOMATIC_BODY_CHARS, DOCUMENT_PAGE_BYTES, lengthReviewNote } from './knowledge-body.js'
 import { normalizeFinalizationChange } from './document-lifecycle.js'
 import { NoteStore } from './notes/store.js'
 import { normalizeDocumentGroup, matchDocumentGroup, type KnowledgeDocumentGroup } from './document-groups.js'
@@ -717,11 +718,18 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     }
     const sql = `SELECT ${ENTRY_COLUMNS} FROM knowledge_entries${where.length === 0 ? '' : ` WHERE ${where.join(' AND ')}`} ORDER BY updated_at DESC, id DESC LIMIT ?`
     const rows = this.db.prepare(sql).all(...args, limit + 1) as SqlRow[]
-    const page = rows.slice(0, limit).map(rowToEntry)
+    const page: KnowledgeEntry[] = []
+    let bytes = 0
+    for (const row of rows.slice(0, limit)) {
+      const entry = rowToEntry(row)
+      bytes += Buffer.byteLength(JSON.stringify(entry))
+      if (page.length && bytes > DOCUMENT_PAGE_BYTES) break
+      page.push(entry)
+    }
     const last = page.at(-1)
     return {
       items: page,
-      ...rows.length <= limit || last === undefined ? {} : { nextCursor: encodeCursor(last.updatedAt, last.id) },
+      ...rows.length <= page.length || last === undefined ? {} : { nextCursor: encodeCursor(last.updatedAt, last.id) },
     }
   }
 
@@ -1198,8 +1206,11 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
   async propose(input: CandidateProposal, sourceKey?: string): Promise<KnowledgeCandidate> {
     this.assertOpen()
     const proposal = normalizeProposal(input)
-    const finalized = this.finalizedMatch(proposal)
-    if (finalized !== undefined) throw finalizedConflict(finalized)
+    const preview = this.resolveDirectProposal(proposal, 'audit')
+    if (preview.outcome === 'finalized') throw finalizedConflict(preview.entry)
+    if (preview.outcome === 'conflict' && preview.reviewNote) {
+      return this.insertCandidate(preview.proposal, sourceKey, preview.reviewNote)
+    }
     return this.insertCandidate(proposal, sourceKey)
   }
 
@@ -1223,7 +1234,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       const resolution = this.resolveDirectProposal(normalized)
       if (resolution.outcome === 'duplicate') return { outcome: 'duplicate', ...resolution.entry === undefined ? {} : { entry: resolution.entry } }
       if (resolution.outcome === 'finalized') return { outcome: 'finalized', entry: resolution.entry }
-      const candidate = this.insertCandidate(resolution.proposal, sourceKey)
+      const candidate = this.insertCandidate(resolution.proposal, sourceKey, resolution.reviewNote)
       if (candidate.status !== 'pending') return { outcome: 'duplicate', candidate }
       if (resolution.outcome === 'conflict') {
         const pending: DirectWriteResult = { outcome: 'conflict', candidate }
@@ -1262,7 +1273,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     return result
   }
 
-  private insertCandidate(proposal: CandidateProposal, sourceKey?: string): KnowledgeCandidate {
+  private insertCandidate(proposal: CandidateProposal, sourceKey?: string, reviewNote?: string): KnowledgeCandidate {
     const hash = contentHash(proposal.draft) + `:${proposal.action}:${proposal.targetId ?? ''}:${JSON.stringify(proposal.change ?? null)}`
     if (sourceKey !== undefined) {
       const existing = this.db.prepare('SELECT * FROM knowledge_candidates WHERE source_key = ? AND proposal_hash = ?').get(sourceKey, hash) as SqlRow | undefined
@@ -1272,21 +1283,28 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       ...proposal,
       id: newId(),
       status: 'pending',
+      ...(reviewNote ? { reviewNote } : {}),
       ...sourceKey === undefined ? {} : { sourceKey },
       createdAt: nowIso(),
     }
     this.db.prepare(`
-      INSERT INTO knowledge_candidates(id,action,target_id,change_json,draft_json,reason,status,source_key,proposal_hash,created_at)
-      VALUES(?,?,?,?,?,?,'pending',?,?,?)
-    `).run(candidate.id, candidate.action, candidate.targetId ?? null, candidate.change === undefined ? null : JSON.stringify(candidate.change), JSON.stringify(candidate.draft), candidate.reason, sourceKey ?? null, hash, candidate.createdAt)
+      INSERT INTO knowledge_candidates(id,action,target_id,change_json,draft_json,reason,status,source_key,proposal_hash,created_at,review_note)
+      VALUES(?,?,?,?,?,?,'pending',?,?,?,?)
+    `).run(candidate.id, candidate.action, candidate.targetId ?? null, candidate.change === undefined ? null : JSON.stringify(candidate.change), JSON.stringify(candidate.draft), candidate.reason, sourceKey ?? null, hash, candidate.createdAt, reviewNote ?? null)
     return candidate
   }
 
-  private resolveDirectProposal(proposal: CandidateProposal): DirectProposalResolution {
-    if (proposal.action === 'conflict') return { outcome: 'conflict', proposal }
+  private resolveDirectProposal(proposal: CandidateProposal, mode: 'automatic' | 'audit' | 'reviewed' = 'automatic'): DirectProposalResolution {
+    if (proposal.action === 'conflict') {
+      if (mode === 'audit') {
+        const target = this.activeEntry(proposal.targetId as string)
+        if (target.documentState !== 'open') return { outcome: 'finalized', entry: target }
+      }
+      return { outcome: 'conflict', proposal }
+    }
     if (proposal.action === 'update') {
       const target = this.activeEntry(proposal.targetId as string)
-      if (target.documentState !== 'open' && proposal.change?.kind !== 'group') return { outcome: 'finalized', entry: target }
+      if (target.documentState !== 'open' && (mode === 'audit' || proposal.change?.kind !== 'group')) return { outcome: 'finalized', entry: target }
       if (target.knowledgeBaseId !== proposal.draft.knowledgeBaseId) {
         throw conflict('direct-write update cannot move knowledge between knowledge bases')
       }
@@ -1299,15 +1317,27 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       }
       const draft = applied.draft
       if (proposal.change?.kind === 'group' ? (draft.group ?? '') === (target.group ?? '') : proposal.change?.kind !== 'finalize' && contentHash(draft) === contentHash(target)) return { outcome: 'duplicate', entry: target }
+      if (mode !== 'reviewed' && draft.body !== target.body && draft.body.length > AUTOMATIC_BODY_CHARS) {
+        return deferLongDocument(proposal, draft, target)
+      }
       return { outcome: 'merged', proposal: { ...proposal, action: 'update', draft } }
     }
 
     const entries = this.activeEntriesForDraft(proposal.draft)
-    const bodyMatch = entries.find(entry => normalizedBody(entry.body) === normalizedBody(proposal.draft.body))
-    const titleMatch = entries.find(entry => normalizedTitle(entry.title) === normalizedTitle(proposal.draft.title))
-    const referenceMatch = entries.find(entry => sharesCanonicalTopicReference(entry, proposal.draft))
-    const target = bodyMatch ?? titleMatch ?? referenceMatch
-    if (target === undefined) return { outcome: 'created', proposal }
+    const bodyKey = normalizedBody(proposal.draft.body)
+    const titleKey = normalizedTitle(proposal.draft.title)
+    const matchBody = (entry: KnowledgeEntry) => normalizedBody(entry.body) === bodyKey
+    const matchTitle = (entry: KnowledgeEntry) => normalizedTitle(entry.title) === titleKey
+    const matchTopic = (entry: KnowledgeEntry) => sharesCanonicalTopicReference(entry, proposal.draft)
+    if (mode === 'audit') {
+      const finalized = entries.find(entry => entry.documentState !== 'open' && (matchBody(entry) || matchTitle(entry) || matchTopic(entry)))
+      if (finalized) return { outcome: 'finalized', entry: finalized }
+    }
+    const target = entries.find(matchBody) ?? entries.find(matchTitle) ?? entries.find(matchTopic)
+    if (target === undefined) {
+      if (mode !== 'reviewed' && proposal.draft.body.length > AUTOMATIC_BODY_CHARS) return deferLongDocument(proposal, proposal.draft)
+      return { outcome: 'created', proposal }
+    }
     if (target.documentState !== 'open') return { outcome: 'finalized', entry: target }
     if (potentiallyConflicts(target, proposal.draft)) {
       return {
@@ -1317,23 +1347,14 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     }
     const draft = mergeKnowledgeDraft(target, proposal.draft, false)
     if (contentHash(draft) === contentHash(target)) return { outcome: 'duplicate', entry: target }
+    // A newly discovered same-topic target was not in a create preview.
+    if (draft.body !== target.body && draft.body.length > AUTOMATIC_BODY_CHARS) {
+      return deferLongDocument(proposal, draft, target)
+    }
     return {
       outcome: 'merged',
       proposal: { ...proposal, action: 'update', targetId: target.id, draft },
     }
-  }
-
-  private finalizedMatch(proposal: CandidateProposal): KnowledgeEntry | undefined {
-    if (proposal.action !== 'create') {
-      const target = this.activeEntry(proposal.targetId as string)
-      return target.documentState === 'open' ? undefined : target
-    }
-    const entries = this.activeEntriesForDraft(proposal.draft)
-    return entries.find(entry => entry.documentState !== 'open' && (
-      normalizedBody(entry.body) === normalizedBody(proposal.draft.body)
-      || normalizedTitle(entry.title) === normalizedTitle(proposal.draft.title)
-      || sharesCanonicalTopicReference(entry, proposal.draft)
-    ))
   }
 
   private activeEntry(id: string): KnowledgeEntry {
@@ -1375,7 +1396,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     return counts
   }
 
-  candidatePage(status: 'pending' | 'approved' | 'rejected', limit: number, cursor?: string) {
+  candidatePage(status: 'pending' | 'approved' | 'rejected', limit: number, cursor?: string, includeTargets = false) {
     this.assertOpen()
     const scope = `candidates:${status}`
     const after = decodePageCursor(cursor, scope, ['string', 'string'])
@@ -1383,19 +1404,37 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     const rows = this.db.prepare(`SELECT * FROM knowledge_candidates WHERE status = ?
       ${after ? 'AND (created_at, id) < (?, ?)' : ''}
       ORDER BY created_at DESC, id DESC LIMIT ?`).all(status, ...(after || []), size + 1) as SqlRow[]
-    const items = rows.slice(0, size).map(rowToCandidate).map(candidate => {
+    const candidates = rows.slice(0, size).map(rowToCandidate).map(candidate => {
       if (candidate.status !== 'pending' || !candidate.targetId || candidate.change?.kind !== 'revise') return candidate
       try {
         const applied = applyCandidateToTarget(this.activeEntry(candidate.targetId), candidate, true)
         return applied.ok ? { ...candidate, draft: applied.draft } : candidate
       } catch { return candidate }
     })
+    // The remote management proxy accepts 10 MiB per response. Count each
+    // complete candidate and its target once, and resume after the last one sent.
+    const targets = new Map((includeTargets ? this.entriesByIds(candidates.flatMap(c => c.targetId ? [c.targetId] : [])) : []).map(entry => [entry.id, entry]))
+    const items: KnowledgeCandidate[] = []
+    const included: KnowledgeEntry[] = []
+    let bytes = 0
+    for (const candidate of candidates) {
+      const target = candidate.targetId ? targets.get(candidate.targetId) : undefined
+      const added = Buffer.byteLength(JSON.stringify(candidate)) + (target ? Buffer.byteLength(JSON.stringify(target)) : 0)
+      if (items.length && bytes + added > DOCUMENT_PAGE_BYTES) break
+      items.push(candidate)
+      if (target) { included.push(target); targets.delete(target.id) }
+      bytes += added
+    }
     const counts = this.candidateCounts()
     const last = items.at(-1)
-    return { items, counts, total: counts[status], nextCursor: rows.length > size && last ? encodePageCursor(scope, [last.createdAt, last.id]) : undefined }
+    return { items, targets: included, counts, total: counts[status], nextCursor: rows.length > items.length && last ? encodePageCursor(scope, [last.createdAt, last.id]) : undefined }
   }
 
   async review(id: string, decision: ReviewDecision): Promise<KnowledgeCandidate> {
+    return this.reviewOne(id, decision, false)
+  }
+
+  private async reviewOne(id: string, decision: ReviewDecision, batch: boolean): Promise<KnowledgeCandidate> {
     this.assertOpen()
     await this.documentsReady
     let touchedEntryId: string | undefined
@@ -1404,6 +1443,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       if (row === undefined) throw notFound('knowledge candidate', id)
       const candidate = rowToCandidate(row)
       if (candidate.status !== 'pending') throw conflict(`candidate ${id} was already ${candidate.status}`)
+      if (batch && candidate.reviewNote) return candidate
       let draft = decision.draft === undefined ? candidate.draft : normalizeDraft(decision.draft)
       if (decision.decision === 'approve') {
         if (candidate.change?.kind === 'group') {
@@ -1444,27 +1484,24 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
           if (!applied.ok) throw conflict(`${applied.reason}; edit the current document to resolve this conflict`)
           touchedEntryId = this.updateEntry(candidate.targetId, applied.draft, 'update').id
         } else {
+          if (candidate.targetId && decision.expectedVersion !== undefined) {
+            assertExpectedReviewVersion(this.activeEntry(candidate.targetId), decision.expectedVersion)
+          }
           const resolution = this.resolveDirectProposal({
             action: candidate.action,
             ...candidate.targetId === undefined ? {} : { targetId: candidate.targetId },
             ...candidate.change === undefined ? {} : { change: candidate.change },
             draft,
             reason: candidate.reason,
-          })
+          }, !batch && (candidate.reviewNote || decision.draft !== undefined) ? 'reviewed' : 'automatic')
           if (resolution.outcome === 'conflict') {
             const proposal = resolution.proposal
             this.db.prepare(`
               UPDATE knowledge_candidates
-              SET action='conflict', target_id=?, change_json=?, draft_json=?, reason=?
+              SET action=?, target_id=?, change_json=?, draft_json=?, reason=?, review_note=?
               WHERE id=? AND status='pending'
-            `).run(proposal.targetId ?? null, proposal.change === undefined ? null : JSON.stringify(proposal.change), JSON.stringify(proposal.draft), proposal.reason, id)
-            return {
-              ...candidate,
-              action: 'conflict',
-              ...proposal.targetId === undefined ? {} : { targetId: proposal.targetId },
-              draft: proposal.draft,
-              reason: proposal.reason,
-            }
+            `).run(proposal.action, proposal.targetId ?? null, proposal.change === undefined ? null : JSON.stringify(proposal.change), JSON.stringify(proposal.draft), proposal.reason, resolution.reviewNote ?? null, id)
+            return rowToCandidate(this.db.prepare('SELECT * FROM knowledge_candidates WHERE id=?').get(id) as SqlRow)
           }
           if (resolution.outcome === 'finalized') throw finalizedConflict(resolution.entry)
           if (resolution.outcome !== 'duplicate') {
@@ -1477,7 +1514,9 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       }
       const status = decision.decision === 'approve' ? 'approved' : 'rejected'
       const reviewedAt = nowIso()
-      const note = decision.note?.trim().slice(0, 2000)
+      const note = decision.note?.trim().slice(0, 2000) || (candidate.reviewNote
+        ? decision.decision === 'reject' ? '已拒绝超限候选。' : '已单独确认超限候选。'
+        : undefined)
       this.db.prepare('UPDATE knowledge_candidates SET status=?, reviewed_at=?, review_note=? WHERE id=?')
         .run(status, reviewedAt, note ?? null, id)
       return { ...candidate, status, reviewedAt, ...note === undefined ? {} : { reviewNote: note } }
@@ -1499,7 +1538,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       const exclusionSql = excluded.length === 0 ? '' : ` AND id NOT IN (${excluded.map(() => '?').join(',')})`
       const selected = (this.db.prepare(`
         SELECT id FROM knowledge_candidates
-        WHERE status='pending' AND action<>'conflict'${exclusionSql}
+        WHERE status='pending' AND action<>'conflict' AND review_note IS NULL${exclusionSql}
         ORDER BY created_at ASC, id ASC
         LIMIT ?
       `).all(...excluded, batchLimit) as SqlRow[]).map(row => String(row.id))
@@ -1509,9 +1548,9 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
       const failed: CandidateBatchReviewResult['failed'] = []
       for (const id of selected) {
         try {
-          const reviewed = await this.review(id, { decision: 'approve' })
+          const reviewed = await this.reviewOne(id, { decision: 'approve' }, true)
           if (reviewed.status === 'approved') approved += 1
-          else if (reviewed.status === 'pending' && reviewed.action === 'conflict') deferred += 1
+          else if (reviewed.status === 'pending' && (reviewed.action === 'conflict' || reviewed.reviewNote)) deferred += 1
           else failed.push({ id, error: `candidate remained ${reviewed.status}` })
         } catch (error) {
           failed.push({ id, error: error instanceof Error ? error.message : String(error) })
@@ -1524,7 +1563,7 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
         : ` AND id NOT IN (${remainingExcluded.map(() => '?').join(',')})`
       const remainingReviewable = Number((this.db.prepare(`
         SELECT COUNT(*) AS count FROM knowledge_candidates
-        WHERE status='pending' AND action<>'conflict'${remainingExclusionSql}
+        WHERE status='pending' AND action<>'conflict' AND review_note IS NULL${remainingExclusionSql}
       `).get(...remainingExcluded) as SqlRow).count ?? 0)
       const pendingTotal = Number((this.db.prepare(`
         SELECT COUNT(*) AS count FROM knowledge_candidates WHERE status='pending'
@@ -1958,7 +1997,19 @@ function rowToCandidate(row: SqlRow): KnowledgeCandidate {
 type DirectProposalResolution =
   | { outcome: 'duplicate'; entry?: KnowledgeEntry }
   | { outcome: 'finalized'; entry: KnowledgeEntry }
-  | { outcome: 'created' | 'merged' | 'conflict'; proposal: CandidateProposal }
+  | { outcome: 'created' | 'merged' | 'conflict'; proposal: CandidateProposal; reviewNote?: string }
+
+function deferLongDocument(proposal: CandidateProposal, result: KnowledgeDraft, target?: KnowledgeEntry): DirectProposalResolution {
+  // Use the existing pending-review response so older remote clients also
+  // count this as pending. Keep the delta, never append a stale full snapshot.
+  return {
+    outcome: 'conflict',
+    proposal: target && proposal.action === 'create'
+      ? { ...proposal, action: 'update', targetId: target.id, change: { kind: 'append' }, draft: { ...proposal.draft, title: target.title } }
+      : proposal,
+    reviewNote: lengthReviewNote(result.body.length, target?.body.length),
+  }
+}
 
 function normalizeProposal(input: CandidateProposal): CandidateProposal {
   const change = normalizeCandidateChange(input.change)
@@ -2250,6 +2301,7 @@ function normalizeExtractionCompletion(value: ExtractionJobCompletion | number):
         documentTitle: text(destination.documentTitle, 'documentTitle', 500),
         ...destination.documentPath === undefined ? {} : { documentPath: text(destination.documentPath, 'documentPath', 1000) },
         disposition: destination.disposition,
+        ...(destination.disposition === 'pending-review' && destination.reviewReason === 'body-length' ? { reviewReason: 'body-length' as const } : {}),
         ...destination.documentState === 'resolved' || destination.documentState === 'complete' ? { documentState: destination.documentState } : {},
       }
     }),

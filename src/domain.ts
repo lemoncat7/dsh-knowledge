@@ -209,6 +209,7 @@ export interface KnowledgeCandidate extends CandidateProposal {
   sourceKey?: string
   createdAt: string
   reviewedAt?: string
+  /** A note on a pending candidate explains why individual review is required. */
   reviewNote?: string
 }
 
@@ -298,6 +299,7 @@ export interface ExtractionWriteDestination {
   documentTitle: string
   documentPath?: string
   disposition: 'written' | 'pending-review'
+  reviewReason?: 'body-length'
   documentState?: 'resolved' | 'complete'
 }
 
@@ -368,7 +370,7 @@ export function normalizeDraft(input: KnowledgeDraft): KnowledgeDraft {
   const title = input.title.trim()
   const body = input.body.trim()
   if (title.length === 0 || title.length > 200) throw new Error('knowledge title must contain 1-200 characters')
-  if (body.length === 0 || body.length > 50_000) throw new Error('knowledge body must contain 1-50000 characters')
+  if (body.length === 0) throw new Error('知识文档正文不能为空')
   if (!TYPE_SET.has(input.type)) throw new Error(`unsupported knowledge type "${String(input.type)}"`)
   if (!Number.isFinite(input.confidence) || input.confidence < 0 || input.confidence > 1) {
     throw new Error('knowledge confidence must be between 0 and 1')

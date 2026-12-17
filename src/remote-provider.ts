@@ -35,6 +35,7 @@ import type {
 import type { KnowledgeProvider } from './provider.js'
 import { normalizeRemoteKnowledgeUrl } from './remote-url.js'
 import { buildSearchQuery } from './search-query.js'
+import { LEGACY_DIRECT_HINT } from './writeback/errors.js'
 import type { KnowledgeNoteReference, KnowledgeNoteReferenceSource, NoteListRequest, NoteNode, NoteVersion } from './notes/domain.js'
 
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024
@@ -401,7 +402,19 @@ export class RemoteKnowledgeProvider implements KnowledgeProvider {
   }
 
   async listCandidates(status: 'pending' | 'approved' | 'rejected', limit: number, signal?: AbortSignal): Promise<KnowledgeCandidate[]> {
-    return this.request<KnowledgeCandidate[]>(`candidates?${new URLSearchParams({ status, limit: String(limit) })}`, { signal })
+    const result: KnowledgeCandidate[] = []
+    const size = Math.max(1, Math.min(limit, 100))
+    let cursor = ''
+    do {
+      const params = new URLSearchParams({ status, limit: String(size - result.length), paged: '1' })
+      if (cursor) params.set('cursor', cursor)
+      const page = await this.request<ListResult<KnowledgeCandidate> | KnowledgeCandidate[]>(`candidates?${params}`, { signal })
+      if (Array.isArray(page)) return page
+      result.push(...page.items)
+      if (!page.items.length || !page.nextCursor || page.nextCursor === cursor) break
+      cursor = page.nextCursor
+    } while (result.length < size)
+    return result
   }
 
   async review(id: string, decision: ReviewDecision, signal?: AbortSignal): Promise<KnowledgeCandidate> {
@@ -586,7 +599,7 @@ async function readBoundedResponse(response: Response, maximumBytes: number): Pr
 }
 
 export class RemoteProviderError extends Error {
-  constructor(message: string, readonly status: number, readonly kind?: 'timeout' | 'cancelled' | 'network', readonly phase?: 'headers' | 'body') {
+  constructor(message: string, readonly status: number, readonly kind?: 'timeout' | 'cancelled' | 'network', readonly phase?: 'headers' | 'body', readonly code?: string) {
     super(message)
     this.name = 'RemoteProviderError'
   }
@@ -618,6 +631,20 @@ function remoteResponseError(path: string, status: number, payload: unknown, tex
   // Query strings can contain complete conversations, paths or share tokens.
   // Search intermediaries may also echo the URL in their error body.
   const endpoint = path.split('?')[0] ?? path
+  if (endpoint === 'candidates/direct' || endpoint === 'candidates') {
+    const operation = endpoint === 'candidates/direct' ? '直接回写' : '提交审核'
+    const code = isRecord(payload) && typeof payload.code === 'string' && /^[A-Z0-9_]{1,64}$/u.test(payload.code) ? payload.code : undefined
+    const reason = isRecord(payload) && typeof payload.error === 'string' ? payload.error.trim().slice(0, 500) : ''
+    if (endpoint === 'candidates/direct' && reason === 'internal knowledge API error') {
+      return new RemoteProviderError(`${LEGACY_DIRECT_HINT}（HTTP ${status}）`, status)
+    }
+    const hint = reason && reason !== 'internal knowledge API error' ? reason
+      : status === 413 ? '请求体过大，请缩小本次写入内容或检查代理的上传限制。'
+      : status === 401 || status === 403 ? '请检查知识库连接和令牌的写入权限。'
+      : status >= 500 ? '服务端未返回具体原因，请按失败时间查看知识库服务日志。'
+      : '请检查知识库连接和待写入的内容。'
+    return new RemoteProviderError(`知识库${operation}失败（HTTP ${status}）\n${hint}`, status, undefined, undefined, code)
+  }
   const detail = endpoint === 'search' ? undefined : remoteErrorDetail(payload, text)
   const hint = endpoint === 'search' && [400, 414, 431].includes(status)
     ? '; search request rejected (check query size and server/proxy limits)'

@@ -1572,6 +1572,8 @@ html,
 .note-tags-field { min-width: 0; flex: 1; }
 .note-tags-field input { width: min(100%, 360px); min-width: 0; }
 .note-format-hint { margin-left: auto; color: var(--text-tertiary); font-size: 10px; white-space: nowrap; }
+.note-inspector .knowledge-body-size { display: block; white-space: normal; overflow-wrap: anywhere; }
+.note-inspector .knowledge-save-hint { margin-left: 0; }
 
 @container note-editor (max-width: 920px) {
   .note-toolbar-meta { display: none; }
@@ -1659,6 +1661,8 @@ html,
 .diff-stat.additions { background: var(--success-soft); color: var(--success); }
 .diff-stat.deletions { background: var(--danger-soft); color: var(--danger); }
 .diff-notice { border-bottom: 1px solid var(--border); padding: 7px 12px; background: var(--warning-soft); color: var(--warning); font-size: 11px; }
+.diff-pager { display: flex; justify-content: center; align-items: center; gap: 12px; border-top: 1px solid var(--border); padding: 6px; font-size: 12px; color: var(--text-secondary); }
+.candidate-change .diff-line-number { padding-inline: 2px; font-size: 10px; overflow-wrap: anywhere; }
 .diff-viewer { overflow: auto; max-height: 390px; overscroll-behavior: auto; background: var(--surface); scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
 .diff-column-headings, .diff-line { display: grid; grid-template-columns: 42px 42px 22px minmax(0, 1fr); }
 .diff-column-headings { position: sticky; top: 0; z-index: 1; border-bottom: 1px solid var(--border); background: var(--surface-raised); color: var(--text-tertiary); font-size: 10px; }
@@ -1804,6 +1808,8 @@ html,
 .secret-value code { min-width: 0; flex: 1; overflow-wrap: anywhere; border-radius: 7px; padding: 8px; background: var(--surface); color: var(--text); }
 
 .toast-region { position: fixed; right: 20px; bottom: 20px; z-index: 200; display: grid; gap: 8px; pointer-events: none; }
+body:has(.candidate-page) .toast-region { top: 12px; bottom: auto; }
+body:has(.candidate-page) .toast[role="status"] { pointer-events: none; }
 .toast { max-width: 420px; display: flex; align-items: flex-start; gap: 10px; border: 1px solid var(--border-strong); border-radius: 11px; padding: 11px 12px 11px 14px; background: var(--surface-raised); color: var(--text); box-shadow: var(--shadow-floating); animation: toast-in var(--motion-base) var(--ease-out); pointer-events: auto; }
 .toast > span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .toast-close { flex: none; min-height: 28px; }

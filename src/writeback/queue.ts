@@ -4,6 +4,7 @@ import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { decodePageCursor, encodePageCursor } from '../page-cursor.js'
 import { sqliteRevision } from '../storage/sqlite-revision.js'
+import { describeWritebackError } from './errors.js'
 import type { ExtractionWriteDestination } from '../domain.js'
 import type { ExtractionCheckpoint, PlannedWrite, TurnSnapshot } from '../extraction.js'
 
@@ -115,6 +116,7 @@ export class WritebackQueue {
     const row = this.db.prepare('SELECT id,session_id,status,view,payload,batching FROM queue_jobs WHERE source_key=?').get(key) as (Pick<Row, 'id' | 'session_id' | 'status' | 'view'> & {payload:string|null;batching:number}) | undefined
     if (!row) return undefined
     const view = JSON.parse(row.view) as WritebackStatus
+    if (view.error) view.error = describeWritebackError(view.error)
     if(view.buffered&&row.payload){
       const scope=(w:WritebackWork)=>JSON.stringify([w.destination,w.snapshot.projectId,w.snapshot.route])
       const own=scope(JSON.parse(row.payload) as WritebackWork)

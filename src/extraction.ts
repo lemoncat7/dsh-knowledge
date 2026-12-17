@@ -289,7 +289,7 @@ function completionFromResult(result: ExtractionResult): ExtractionJobCompletion
 
 function pendingDestination(
   mount: ResolvedKnowledgeMount,
-  candidate: { targetId?: string; draft: KnowledgeDraft; change?: CandidateChange },
+  candidate: KnowledgeCandidate,
 ): ExtractionWriteDestination {
   return {
     knowledgeBaseId: mount.knowledgeBaseId,
@@ -300,6 +300,7 @@ function pendingDestination(
     },
     documentTitle: candidate.draft.title,
     disposition: 'pending-review',
+    ...(candidate.status === 'pending' && candidate.reviewNote ? { reviewReason: 'body-length' as const } : {}),
     ...candidate.change?.kind === 'finalize' ? { documentState: candidate.change.state } : {},
   }
 }
@@ -901,7 +902,9 @@ function mergeDocumentSections(current: string, incoming: string): string {
   const rightKey = normalizedMarkdown(right)
   if (!rightKey || leftKey === rightKey || leftKey.includes(rightKey)) return left
   if (!leftKey || rightKey.includes(leftKey)) return right
-  return `${left}\n\n${right}`.slice(0, 50_000).trimEnd()
+  // Keep the complete proposal in the checkpoint. The provider validates
+  // the final size, including any existing document and separator lines.
+  return `${left}\n\n${right}`
 }
 
 function normalizedDocumentTitle(value: string): string {

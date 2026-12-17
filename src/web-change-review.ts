@@ -75,7 +75,8 @@ export function createLineDiff(before: string, after: string): LineDiff {
   for (let index = 0; index < prefix; index += 1) {
     lines.push({ kind: 'context', text: oldLines[index] ?? '', oldLine: index + 1, newLine: index + 1 })
   }
-  lines.push(...middle)
+  // Avoid passing a whole document as function arguments on large changes.
+  for (const line of middle) lines.push(line)
   for (let index = 0; index < suffix; index += 1) {
     const oldIndex = oldLines.length - suffix + index
     const newIndex = newLines.length - suffix + index
@@ -101,21 +102,22 @@ export function createLineDiff(before: string, after: string): LineDiff {
 /** Keep only nearby context, mirroring a compact source-control diff. */
 export function compactDiffLines(lines: DiffLine[], contextSize = 3): DisplayDiffLine[] {
   if (lines.length === 0) return []
-  const changed = lines.flatMap((line, index) => line.kind === 'context' ? [] : [index])
-  if (changed.length === 0) {
+  const merged: Array<[number, number]> = []
+  for (const [index, line] of lines.entries()) {
+    if (line.kind === 'context') continue
+    const start = Math.max(0, index - contextSize)
+    const end = Math.min(lines.length, index + contextSize + 1)
+    const previous = merged.at(-1)
+    if (previous !== undefined && start <= previous[1]) previous[1] = end
+    else merged.push([start, end])
+  }
+  if (merged.length === 0) {
     return collapseRanges(lines, [
       [0, Math.min(lines.length, contextSize)],
       [Math.max(0, lines.length - contextSize), lines.length],
     ])
   }
 
-  const ranges = changed.map(index => [Math.max(0, index - contextSize), Math.min(lines.length, index + contextSize + 1)] as [number, number])
-  const merged: Array<[number, number]> = []
-  for (const range of ranges) {
-    const previous = merged.at(-1)
-    if (previous !== undefined && range[0] <= previous[1]) previous[1] = Math.max(previous[1], range[1])
-    else merged.push(range)
-  }
   return collapseRanges(lines, merged)
 }
 
@@ -177,7 +179,7 @@ function collapseRanges(lines: DiffLine[], ranges: Array<[number, number]>): Dis
     if (end <= cursor) continue
     const effectiveStart = Math.max(start, cursor)
     if (effectiveStart > cursor) result.push({ kind: 'omitted', count: effectiveStart - cursor })
-    result.push(...lines.slice(effectiveStart, end))
+    for (const line of lines.slice(effectiveStart, end)) result.push(line)
     cursor = end
   }
   if (cursor < lines.length) result.push({ kind: 'omitted', count: lines.length - cursor })

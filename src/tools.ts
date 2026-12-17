@@ -262,7 +262,7 @@ function readTool(provider: KnowledgeProvider, codec: KnowledgeHandleCodec): Too
       const agent = requireAgent(exec)
       const args = asRecord(raw)
       const handle = requireNonEmptyString(args.handle, 'handle', 4096)
-      const offset = optionalInteger(args.offset, 'offset', 0, 1_000_000) ?? 0
+      const offset = optionalInteger(args.offset, 'offset', 0, Number.MAX_SAFE_INTEGER) ?? 0
       const maxChars = optionalInteger(args.maxChars, 'maxChars', 500, 20_000) ?? 12_000
       const expectedVersion = optionalInteger(args.expectedVersion, 'expectedVersion', 1, Number.MAX_SAFE_INTEGER)
       const recordUsage = usageRecorder(provider, agent)

@@ -69,6 +69,7 @@ export type KnowledgeDocumentTarget =
   | { view?: 'entries'; knowledgeBaseId: string; documentId: string }
   | { view: 'notes'; noteId?: string }
   | { view: 'writeback'; sessionId: string }
+  | { view: 'candidates' }
   | { view: 'citation'; citation: string }
   | { view: 'calendar'; day?: string }
 
@@ -172,7 +173,9 @@ function KnowledgeWritebackStatus({
             onClick={() => { workspace.openDocument({ knowledgeBaseId: destination.knowledgeBaseId, documentId: destination.documentId! }) }}
           ><strong>{destination.documentPath ?? destination.documentTitle}</strong></button>
           : <strong title={destination.documentTitle}>{`拟新建：${destination.documentTitle}`}</strong>}
-        <small data-disposition={destination.disposition}>{destination.disposition === 'written' ? (destination.documentState === 'resolved' ? '已解决' : destination.documentState === 'complete' ? '已完成' : '已写入') : (destination.documentState ? '待审核 · 标记' + (destination.documentState === 'resolved' ? '解决' : '完成') : '待审核')}</small>
+        {destination.reviewReason === 'body-length'
+          ? <button type="button" title="正文超出自动回写上限，打开待审核列表" onClick={() => workspace.openDocument({ view: 'candidates' })}>超限 · 去审核</button>
+          : <small data-disposition={destination.disposition}>{destination.disposition === 'written' ? (destination.documentState === 'resolved' ? '已解决' : destination.documentState === 'complete' ? '已完成' : '已写入') : (destination.documentState ? '待审核 · 标记' + (destination.documentState === 'resolved' ? '解决' : '完成') : '待审核')}</small>}
       </li>)}
     </ul>}
     {state.status === 'failed' && state.error && <p className="dsh-knowledge-writeback-error" role="alert">{state.error}</p>}
@@ -572,6 +575,8 @@ function knowledgePanelUrl(managementPath: string, sessionId?: string, projectId
     } else if (target.view === 'writeback') {
       params.set('view', 'writeback')
       params.set('sessionId', target.sessionId)
+    } else if (target.view === 'candidates') {
+      params.set('view', 'candidates')
     } else if (target.view === 'notes') {
       params.set('view', 'notes')
       if (target.noteId !== undefined) params.set('noteId', target.noteId)

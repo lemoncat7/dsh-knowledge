@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { RuntimeContextLike } from './runtime.js'
+import { AUTOMATIC_BODY_CHARS } from './knowledge-body.js'
 
 interface Asset {
   body: Buffer
@@ -44,6 +45,7 @@ export function registerKnowledgeWeb(
   const webServer = ctx.webServer ?? ctx.get('webServer') as RuntimeContextLike['webServer']
   if (webServer === undefined) throw new Error('exposeWeb requires the DSH webServer service')
   const indexTemplate = INDEX_TEMPLATE
+    .replaceAll('__DSH_KNOWLEDGE_AUTO_CHARS__', String(AUTOMATIC_BODY_CHARS))
     .replaceAll('__DSH_KNOWLEDGE_API_PREFIX__', escapeHtmlAttribute(apiPrefix))
     .replaceAll('__DSH_KNOWLEDGE_AUTH_MODE__', escapeHtmlAttribute(authMode))
     .replaceAll('__DSH_KNOWLEDGE_WEB_PATH__', escapeHtmlAttribute(webPath))

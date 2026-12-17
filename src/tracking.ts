@@ -83,8 +83,8 @@ export function createKnowledgeTrackingService(provider: KnowledgeProvider): Kno
         await provider.propose(proposal, sourceKey, signal)
         return { storage: 'knowledge', outcome: 'pending-review', knowledgeBaseId: mount.knowledgeBaseId }
       }
-      await provider.writeDirect(proposal, sourceKey, signal)
-      return { storage: 'knowledge', outcome: 'written', knowledgeBaseId: mount.knowledgeBaseId }
+      const result = await provider.writeDirect(proposal, sourceKey, signal)
+      return { storage: 'knowledge', outcome: result.outcome === 'conflict' ? 'pending-review' : 'written', knowledgeBaseId: mount.knowledgeBaseId }
     },
     async list(agent, query = '', limit = 20, signal) {
       const boundedLimit = Math.max(1, Math.min(Math.trunc(limit), 40))
