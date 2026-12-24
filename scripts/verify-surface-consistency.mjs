@@ -140,6 +140,7 @@ try {
     await page.getByRole('button',{name:'知识文档',exact:true}).click()
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
   }
+  await verifySidebarPagination(page)
   await verifyLiveReader(page)
   await page.getByRole('button',{name:'日报测试',exact:true}).click()
   await page.getByRole('button',{name:'补记一条',exact:true}).waitFor()
@@ -183,6 +184,60 @@ try {
   assert.deepEqual(errors,[])
   console.log(`PASS: real sidebar knowledge/notes, keyboard select, long titles/status, React worklog settings/edit/notes, fixed actions/form submit, light/dark/landscape/reduced motion. Screenshots: ${root}`)
 } finally {await browser.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));store.close()}
+
+async function verifySidebarPagination(page) {
+  const path = '**/activity/documents?*'
+  const list = page.locator('.dsh-knowledge-activity-list')
+  const groups = list.locator('.dsh-knowledge-activity-group-toggle')
+  const requests = []
+  let failNext = false
+  await page.route(path, async route => {
+    const params = new URL(route.request().url()).searchParams
+    const offset = Number(params.get('cursor'))
+    const size = Number(params.get('limit'))
+    requests.push(offset)
+    if (failNext && offset) {
+      failNext = false
+      return route.fulfill({status:503, json:{error:'网络中断'}})
+    }
+    const total = 146
+    const items = Array.from({length:Math.min(size, total - offset)}, (_, i) => ({
+      ...doc, id:String(offset+i), title:`文档 ${offset+i}`, group:offset+i < 125 ? 'A' : 'B',
+    }))
+    await route.fulfill({json:{items,total,nextCursor:offset+size < total ? String(offset+size) : undefined}})
+  })
+  try {
+    await page.setViewportSize({width:360,height:760})
+    await page.reload()
+    await groups.first().waitFor()
+    await page.locator('#sidebar').screenshot({path:join(root,'sidebar-groups.png')})
+    assert.doesNotMatch(await list.innerText(), /加载更多|正在加载/)
+    await groups.last().getByText('21', {exact:true}).waitFor({timeout:3000})
+    assert.deepEqual(await groups.locator('small').allTextContents(), ['125','21'])
+    assert.deepEqual(requests, [0,60,120], 'collapsed groups fill the viewport without interaction')
+    assert.equal(await list.locator('.dsh-knowledge-activity-row').count(), 0)
+
+    requests.length = 0
+    failNext = true
+    await page.getByLabel('搜索当前会话知识文档').fill('文档')
+    await page.getByLabel('搜索当前会话知识文档').press('Enter')
+    await list.getByText('文档 59', {exact:true}).waitFor()
+    assert.deepEqual(requests, [0], 'expanded search results only request the first page initially')
+    const scrollToEnd = () => list.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await scrollToEnd()
+    await page.getByRole('button',{name:'重试加载剩余文档'}).waitFor({timeout:3000})
+    assert.equal(await list.locator('.dsh-knowledge-activity-row').count(), 60)
+    await page.getByRole('button',{name:'重试加载剩余文档'}).click()
+    await list.getByText('文档 119', {exact:true}).waitFor()
+    await scrollToEnd()
+    await list.getByText('文档 145', {exact:true}).waitFor()
+    assert.deepEqual(requests, [0,60,60,120], 'retry the failed page and continue on scroll')
+    assert.equal(await list.locator('.dsh-knowledge-activity-row').count(), 146)
+    console.log('PASS: automatic sidebar pagination, complete groups, search scrolling and inline retry')
+  } finally {
+    await page.unroute(path)
+  }
+}
 
 async function verifyLiveReader(page) {
   const provider = new LocalKnowledgeProvider(join(root, 'reader.sqlite'))

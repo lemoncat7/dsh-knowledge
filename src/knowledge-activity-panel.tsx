@@ -47,7 +47,8 @@ export function KnowledgeActivityPanel(
   const [mountState, setMountState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [listState, setListState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [error, setError] = useState('')
-  const [nextCursor, setNextCursor] = useState<string>()
+  const [nextPage, setNextPage] = useState<{ cursor: string; total: number }>()
+  const seenCursors = useRef(new Set<string>())
   const indexRequest = useRef(new LatestRequest())
   const mountRequest = useRef(new LatestRequest())
 
@@ -82,11 +83,13 @@ export function KnowledgeActivityPanel(
     return () => { mountRequest.current.cancel() }
   }, [refreshMounts])
 
-  const loadIndex = useCallback(async (cursor?: string, append = false): Promise<void> => {
+  const loadIndex = useCallback(async (cursor?: string): Promise<void> => {
     const signal = indexRequest.current.start()
+    if (!cursor) {
+      seenCursors.current.clear()
+      setNextPage(undefined)
+    }
     if (mounts.length === 0 || (query.length === 0 && selectedBaseId === undefined)) {
-      setDocuments([])
-      setNextCursor(undefined)
       setListState('ready')
       return
     }
@@ -99,11 +102,20 @@ export function KnowledgeActivityPanel(
         knowledgeBaseIds: query ? mounts.map(item => item.knowledgeBaseId) : [selectedBaseId!],
         ...query ? { query } : {},
         ...cursor === undefined ? {} : { cursor },
-        ...signal === undefined ? {} : { signal },
+        signal,
       })
       if (signal.aborted) return
-      setDocuments(current => append ? [...current, ...result.items] : result.items)
-      setNextCursor(result.nextCursor)
+      if (result.nextCursor) {
+        if (!result.items.length || seenCursors.current.has(result.nextCursor)) throw new Error('文档目录分页异常，请刷新后重试。')
+        seenCursors.current.add(result.nextCursor)
+      }
+      setDocuments(current => {
+        if (!cursor) return result.items
+        const merged = new Map(current.map(item => [item.id, item]))
+        for (const item of result.items) merged.set(item.id, item)
+        return [...merged.values()]
+      })
+      setNextPage(result.nextCursor ? { cursor: result.nextCursor, total: result.total } : undefined)
       setListState('ready')
     } catch (reason) {
       if (signal?.aborted) return
@@ -113,6 +125,7 @@ export function KnowledgeActivityPanel(
   }, [mounts, projectId, query, selectedBaseId, sessionId])
 
   useEffect(() => {
+    setDocuments([])
     void loadIndex()
     return () => { indexRequest.current.cancel() }
   }, [loadIndex])
@@ -173,6 +186,11 @@ export function KnowledgeActivityPanel(
     props.controller.select(sessionId, { ...props.controller.selection(sessionId), mode: nextMode })
   }
 
+  const retryPage = listState === 'error' ? nextPage : undefined
+  const listHint = retryPage ? '部分文档未显示，点右侧重试'
+    : query ? '搜索全部已挂载知识库'
+      : nextPage ? `当前显示 ${documents.length} / ${nextPage.total} 项` : `当前显示 ${documents.length} 项`
+
   return <section className="dsh-knowledge-activity-panel" data-knowledge-surface="activity" aria-label="会话知识库">
     <header className="dsh-knowledge-activity-header">
       <div className="dsh-knowledge-activity-title">
@@ -206,20 +224,45 @@ export function KnowledgeActivityPanel(
               : <>
                 <KnowledgeActivityScope mounts={mounts} selectedId={selectedBaseId} onSelect={selectBase} />
                 <div className="dsh-knowledge-activity-list-heading">
-                  <span><strong>{query ? `“${query}” 的结果` : '知识文档'}</strong><small>{query ? '搜索全部已挂载知识库' : `当前显示 ${documents.length} 项`}</small></span>
-                  <button type="button" className="dsh-knowledge-activity-icon-button" aria-label="刷新文档" title="刷新" onClick={() => { void loadIndex() }}><IconRefreshOutline14 size={14} /></button>
+                  <span><strong>{query ? `“${query}” 的结果` : '知识文档'}</strong><small role="status">{listHint}</small></span>
+                  <button type="button" className="dsh-knowledge-activity-icon-button"
+                    aria-label={retryPage ? '重试加载剩余文档' : '刷新文档'} title={retryPage ? error : '刷新'}
+                    onClick={() => { void loadIndex(retryPage?.cursor) }}><IconRefreshOutline14 size={14} /></button>
                 </div>
                 <div className="dsh-knowledge-activity-list" aria-busy={listState === 'loading'}>
                   {listState === 'loading' && documents.length === 0 ? <ActivityState label="正在读取文档…" />
-                    : listState === 'error' ? <ActivityError message={error} onRetry={() => { void loadIndex() }} />
+                    : listState === 'error' && !retryPage ? <ActivityError message={error} onRetry={() => { void loadIndex() }} />
                       : documents.length === 0 ? <ActivityEmpty title={query ? '没有找到相关文档' : '这里还没有知识文档'} description={query ? '换个关键词，或清除搜索后浏览目录。' : '审核通过或直接回写的知识会出现在这里。'} />
                         : <><GroupedDocuments documents={documents} mounts={mounts} searching={Boolean(query)} onSelect={selectDocument} />
-                        {nextCursor && <button type="button" className="dsh-knowledge-activity-load-more" disabled={listState === 'loading'} onClick={() => { void loadIndex(nextCursor, true) }}>{listState === 'loading' ? '正在加载…' : '加载更多'}</button>}</>}
+                        {nextPage && listState === 'ready' && <DocumentListEnd cursor={nextPage.cursor} load={loadIndex} />}</>}
                 </div>
               </>}
       </div>
       : <DocumentReader {...reader} onBack={closeDocument} />}
   </section>
+}
+
+// Reobserve after each page so collapsed groups can fill a short list without a scroll event.
+function DocumentListEnd({ cursor, load }: { cursor: string; load(cursor: string): Promise<void> }): JSX.Element {
+  const marker = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const end = marker.current
+    if (!end) return
+    if (typeof IntersectionObserver === 'undefined') {
+      const frame = requestAnimationFrame(() => { void load(cursor) })
+      return () => cancelAnimationFrame(frame)
+    }
+    let active = true
+    const observer = new IntersectionObserver(entries => {
+      if (!active || !entries.some(entry => entry.isIntersecting)) return
+      active = false
+      observer.disconnect()
+      void load(cursor)
+    }, { root: end.parentElement, rootMargin: '0px 0px 120px' })
+    observer.observe(end)
+    return () => { active = false; observer.disconnect() }
+  }, [cursor, load])
+  return <div ref={marker} aria-hidden="true" className="dsh-knowledge-activity-list-end" />
 }
 
 function GroupedDocuments({ documents, mounts, searching, onSelect }: { documents: KnowledgeDocumentSummary[]; mounts: ResolvedKnowledgeMount[]; searching: boolean; onSelect(value: KnowledgeDocumentSummary): void }): JSX.Element {

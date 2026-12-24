@@ -294,8 +294,7 @@
 .dsh-knowledge-activity-row-copy small { color: var(--knowledge-text-tertiary); font-size: 10px; }
 .dsh-knowledge-activity-row-meta { display: grid; flex: none; justify-items: end; align-items: center; gap: 3px; color: var(--knowledge-text-tertiary); font-size: 10px; }
 .dsh-knowledge-activity-row-meta em { padding: 1px 5px; border-radius: 999px; color: var(--knowledge-text-secondary); background: var(--knowledge-embedded-control); font-style: normal; }
-.dsh-knowledge-activity-load-more { display: block; min-height: 36px; margin: 8px auto 0; padding: 0 14px; border: 1px solid var(--knowledge-border); border-radius: 10px; color: var(--knowledge-text-secondary); background: var(--knowledge-embedded-control); cursor: pointer; }
-.dsh-knowledge-activity-load-more:hover:not(:disabled) { color: var(--knowledge-text); background: var(--knowledge-hover); }
+.dsh-knowledge-activity-list-end { height: 1px; pointer-events: none; }
 
 .dsh-knowledge-activity-reader-bar {
   display: flex;
@@ -401,7 +400,6 @@
 .dsh-knowledge-activity-icon-button:active:not(:disabled) { transform: scale(.97); }
 .dsh-knowledge-activity-search,
 .dsh-knowledge-activity-scope-trigger,
-.dsh-knowledge-activity-load-more,
 .dsh-knowledge-activity-error > button { border-radius: var(--knowledge-radius-control); }
 .dsh-knowledge-activity-search:focus-within {
   border-color: var(--border-strong); box-shadow: 0 0 0 3px color-mix(in srgb, var(--knowledge-text) 7%, transparent);
@@ -427,7 +425,7 @@
 @media (pointer: coarse) {
   .dsh-knowledge-activity-tabs button, .dsh-knowledge-activity-icon-button,
   .dsh-knowledge-activity-back, .dsh-knowledge-activity-group-toggle,
-  .dsh-knowledge-activity-load-more, .dsh-knowledge-activity-error > button { min-height: 44px; }
+  .dsh-knowledge-activity-error > button { min-height: 44px; }
   .dsh-knowledge-activity-icon-button { width: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
