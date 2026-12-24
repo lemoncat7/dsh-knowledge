@@ -59,31 +59,38 @@ export async function loadNoteIndex(input: {
   return value
 }
 
-export async function loadNoteContent(input: {
+export interface ActivityReadRequest {
   id: string
   sessionId: string
   projectId?: string
   signal?: AbortSignal
-}): Promise<KnowledgeActivityNoteContent> {
+}
+
+export async function loadActivityRevision(kind: 'documents' | 'notes', input: ActivityReadRequest): Promise<{ version: string | number; updatedAt: string }> {
+  const params = new URLSearchParams({ sessionId: input.sessionId })
+  if (input.projectId !== undefined) params.set('projectId', input.projectId)
+  const value = await request(`${kind}/${encodeURIComponent(input.id)}/revision?${params}`, input.signal)
+  if (!isRecord(value) || (typeof value.version !== 'number' && typeof value.version !== 'string') || typeof value.updatedAt !== 'string') {
+    throw new Error('文档版本接口返回了无效数据。')
+  }
+  return { version: value.version, updatedAt: value.updatedAt }
+}
+
+export async function loadNoteContent(input: ActivityReadRequest): Promise<KnowledgeActivityNoteContent> {
   const params = new URLSearchParams({ sessionId: input.sessionId })
   if (input.projectId !== undefined) params.set('projectId', input.projectId)
   const value = await request(`notes/${encodeURIComponent(input.id)}/content?${params}`, input.signal)
-  if (!isRecord(value) || !isNoteNode(value.node) || typeof value.content !== 'string') {
+  if (!isRecord(value) || !isNoteNode(value.node) || value.node.id !== input.id || typeof value.content !== 'string') {
     throw new Error('笔记正文接口返回了无效数据。')
   }
   return value as unknown as KnowledgeActivityNoteContent
 }
 
-export async function loadKnowledgeDocument(input: {
-  id: string
-  sessionId: string
-  projectId?: string
-  signal?: AbortSignal
-}): Promise<KnowledgeDocument> {
+export async function loadKnowledgeDocument(input: ActivityReadRequest): Promise<KnowledgeDocument> {
   const params = new URLSearchParams({ sessionId: input.sessionId })
   if (input.projectId !== undefined) params.set('projectId', input.projectId)
   const value = await request(`documents/${encodeURIComponent(input.id)}?${params}`, input.signal)
-  if (!isDocument(value)) throw new Error('知识文档接口返回了无效数据。')
+  if (!isDocument(value) || value.id !== input.id) throw new Error('知识文档接口返回了无效数据。')
   return value
 }
 
@@ -97,7 +104,7 @@ async function request(path: string, signal?: AbortSignal): Promise<unknown> {
     const message = isRecord(body) && typeof body.error === 'string'
       ? body.error
       : `知识库接口返回 HTTP ${response.status}`
-    throw new Error(message)
+    throw Object.assign(new Error(message), { status: response.status })
   }
   return body
 }

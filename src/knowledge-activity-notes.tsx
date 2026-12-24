@@ -15,6 +15,7 @@ import { loadNoteContent, loadNoteIndex, type KnowledgeActivityNoteContent } fro
 import type { KnowledgeActivityController } from './knowledge-activity-controller.js'
 import { LatestRequest } from './latest-request.js'
 import { renderMarkdown } from './web-markdown-preview.js'
+import { useActivityReader } from './knowledge-activity-reader.js'
 import { KnowledgeActivityMarkdown } from './knowledge-activity-markdown.js'
 
 interface NotesPaneProps {
@@ -31,11 +32,10 @@ export function KnowledgeActivityNotes({ sessionId, projectId, controller }: Not
   const [crumbs, setCrumbs] = useState<FolderCrumb[]>(initial.noteCrumbs ?? [{ id: null, name: '全部笔记' }])
   const [selectedId, setSelectedId] = useState(initial.noteDocumentId)
   const [nodes, setNodes] = useState<NoteNode[]>([])
-  const [content, setContent] = useState<KnowledgeActivityNoteContent>()
+  const reader = useActivityReader(sessionId, projectId, selectedId, loadNoteContent)
   const [queryInput, setQueryInput] = useState('')
   const [query, setQuery] = useState('')
   const [listState, setListState] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [contentState, setContentState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [error, setError] = useState('')
   const listRequest = useRef(new LatestRequest())
   const [refresh, setRefresh] = useState(0)
@@ -67,32 +67,6 @@ export function KnowledgeActivityNotes({ sessionId, projectId, controller }: Not
     return () => { listRequest.current.cancel() }
   }, [loadNodes, refresh])
 
-  useEffect(() => {
-    if (selectedId === undefined) {
-      setContent(undefined)
-      setContentState('idle')
-      return
-    }
-    const abort = new AbortController()
-    setContentState('loading')
-    setError('')
-    void loadNoteContent({
-      id: selectedId,
-      sessionId,
-      ...projectId === undefined ? {} : { projectId },
-      signal: abort.signal,
-    }).then(value => {
-      if (abort.signal.aborted) return
-      setContent(value)
-      setContentState('ready')
-    }).catch(reason => {
-      if (abort.signal.aborted) return
-      setContentState('error')
-      setError(message(reason))
-    })
-    return () => { abort.abort() }
-  }, [projectId, refresh, selectedId, sessionId])
-
   const openFolder = (node: NoteNode): void => {
     setFolderId(node.id)
     const nextCrumbs = [...crumbs, { id: node.id, name: node.name }]
@@ -115,25 +89,20 @@ export function KnowledgeActivityNotes({ sessionId, projectId, controller }: Not
     controller.select(sessionId, { ...controller.selection(sessionId), mode: 'notes', noteFolderId: folderId, noteDocumentId: node.id })
   }
   const closeDocument = (): void => {
+    const node = reader.value?.node
+    if (node) setNodes(items => items.map(item => item.id === node.id ? node : item))
+    else if (reader.state === 'error') setRefresh(value => value + 1)
     setSelectedId(undefined)
-    setContent(undefined)
     controller.select(sessionId, { ...controller.selection(sessionId), mode: 'notes', noteFolderId: folderId, noteDocumentId: undefined })
   }
   const submitSearch = (event: FormEvent): void => {
     event.preventDefault()
     setSelectedId(undefined)
-    setContent(undefined)
     controller.select(sessionId, { noteDocumentId: undefined })
     setQuery(queryInput.trim())
   }
 
-  if (selectedId !== undefined) return <NoteReader
-    value={content}
-    state={contentState}
-    error={error}
-    onBack={closeDocument}
-    onRetry={() => setRefresh(value => value + 1)}
-  />
+  if (selectedId !== undefined) return <NoteReader {...reader} onBack={closeDocument} />
 
   return <div className="dsh-knowledge-activity-browser">
     <form className="dsh-knowledge-activity-search" role="search" onSubmit={submitSearch}>
@@ -166,7 +135,8 @@ export function KnowledgeActivityNotes({ sessionId, projectId, controller }: Not
   </div>
 }
 
-function NoteReader({ value, state, error, onBack, onRetry }: {
+function NoteReader({ value, state, error, offline, onBack, onRetry }: {
+  offline: boolean
   value: KnowledgeActivityNoteContent | undefined
   state: 'idle' | 'loading' | 'ready' | 'error'
   error: string
@@ -177,7 +147,7 @@ function NoteReader({ value, state, error, onBack, onRetry }: {
   return <div className="dsh-knowledge-activity-reader">
     <div className="dsh-knowledge-activity-reader-bar">
       <button type="button" className="dsh-knowledge-activity-back" onClick={onBack}><IconChevronLeftOutline14 size={14} />笔记目录</button>
-      {value && <span>{formatDate(value.node.updatedAt)} 更新</span>}
+      {offline ? <span role="status">同步中断，正在重试…</span> : value && <span>{formatDate(value.node.updatedAt)} 更新</span>}
     </div>
     {state === 'loading' ? <ActivityState label="正在打开笔记…" />
       : state === 'error' ? <ActivityError error={error} onRetry={onRetry} />

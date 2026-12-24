@@ -13,6 +13,7 @@ import type {
   KnowledgeDraft,
   KnowledgeEntry,
   KnowledgeDocument,
+  KnowledgeDocumentRevision,
   KnowledgeDocumentIndexRequest,
   KnowledgeDocumentIndexResult,
   KnowledgeStats,
@@ -56,6 +57,7 @@ export interface KnowledgeProvider {
   assignDocumentGroup(knowledgeBaseId: string, ids: string[], group: string, signal?: AbortSignal): Promise<KnowledgeEntry[]>
   listDocumentIndex(request: KnowledgeDocumentIndexRequest, signal?: AbortSignal): Promise<KnowledgeDocumentIndexResult>
   getDocument(id: string, signal?: AbortSignal): Promise<KnowledgeDocument | undefined>
+  getDocumentRevision(id: string, signal?: AbortSignal): Promise<KnowledgeDocumentRevision | undefined>
   moveDocument(id: string, knowledgeBaseId: string, signal?: AbortSignal): Promise<KnowledgeEntry>
   listMounts(targetKind?: KnowledgeMountTargetKind, targetId?: string, signal?: AbortSignal): Promise<KnowledgeMount[]>
   upsertMount(draft: KnowledgeMountDraft, signal?: AbortSignal): Promise<KnowledgeMount>

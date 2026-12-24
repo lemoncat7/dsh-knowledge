@@ -585,7 +585,9 @@ async function dispatch(
     }
     if (method === 'GET' && segments[1] !== undefined && segments.length === 2) {
       requirePermission(actor.permissions, 'read')
-      const document = await provider.getDocument(segments[1])
+      const document = url.searchParams.get('revision') === '1'
+        ? await provider.getDocumentRevision(segments[1])
+        : await provider.getDocument(segments[1])
       if (document === undefined) throw httpError(404, `knowledge document "${segments[1]}" was not found`)
       return sendJson(res, 200, document)
     }

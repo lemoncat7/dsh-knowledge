@@ -101,6 +101,7 @@ export interface KnowledgeDocument {
 }
 
 export type KnowledgeDocumentSummary = Omit<KnowledgeDocument, 'content'>
+export type KnowledgeDocumentRevision = Pick<KnowledgeDocument, 'id' | 'knowledgeBaseId' | 'contentHash' | 'updatedAt'>
 
 export interface KnowledgeDocumentIndexRequest {
   knowledgeBaseIds?: string[]

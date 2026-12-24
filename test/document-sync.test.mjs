@@ -38,6 +38,19 @@ test('single flight, selection changes, and late typing cannot apply stale respo
   typing.busy(true)
   assert.equal(valid(), false)
 })
+test('writeback notifications during a read coalesce into one immediate follow-up check', async t => {
+  let resolve, calls = 0
+  const f = fixture(t, { check: async () => {
+    if (++calls === 1) return new Promise(done => { resolve = done })
+    return { version: 2, updatedAt: 'b' }
+  } })
+  f.sync.wake(); f.sync.wake(); f.sync.wake()
+  assert.equal(calls, 1)
+  resolve({ version: 1, updatedAt: 'a' })
+  await settle()
+  assert.equal(calls, 2)
+  assert.deepEqual(f.events, ['current', 'refresh'])
+})
 test('hidden pages do not request; errors recover and stop suppresses late updates', async t => {
   const hidden = fixture(t, { visible: () => false, check: () => { throw new Error('must not fetch') } })
   hidden.sync.wake(); await settle()

@@ -75,7 +75,7 @@ export class NoteReplica {
       )
       .all() as Row[]
   }
-  private node(r: Row): NoteNode {
+  private node(r: Pick<Row, 'node'>): NoteNode {
     return JSON.parse(r.node) as NoteNode
   }
   private save(node: NoteNode, content: Uint8Array, base: NoteNode | null, dirty: boolean, deleted = false): void {
@@ -129,8 +129,8 @@ export class NoteReplica {
       .slice(0, Math.max(1, Math.min(request.limit ?? 200, 10000)))
   }
   get(id: string): NoteNode | undefined {
-    const r = this.row(id)
-    return r && !r.deleted ? this.node(r) : undefined
+    const r = this.db.prepare('SELECT node FROM replica WHERE id=? AND deleted=0').get(id) as Pick<Row, 'node'> | undefined
+    return r && this.node(r)
   }
   read(id: string): { node: NoteNode; content: Buffer } {
     const r = this.row(id)

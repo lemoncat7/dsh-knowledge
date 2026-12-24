@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { assertKnowledgeBrowserRequest } from './api.js'
 import type { KnowledgeProvider } from './provider.js'
 import type { RuntimeContextLike } from './runtime.js'
-import { isEditableNoteNode, isNoteId, noteReferenceMarkdown } from './notes/domain.js'
+import { isEditableNoteNode, isNoteId, noteReferenceMarkdown, type NoteNode } from './notes/domain.js'
 import type { KnowledgeNoteHandleCodec } from './note-reference-handle.js'
 import { readCitation } from './citation-reader.js'
 
@@ -95,12 +95,16 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, provider: Kno
       limit: integerParam(url, 'limit', 200, 1, 500),
     }))
   }
-  if (segments[0] === 'notes' && segments[1] !== undefined && segments[2] === 'content' && segments.length === 3) {
+  const source = mentions?.sourceKey()
+  const revisionOnly = segments.length === 3 && segments[2] === 'revision'
+  if (segments[0] === 'notes' && segments[1] !== undefined && (revisionOnly || (segments.length === 3 && segments[2] === 'content'))) {
     const node = await provider.getNote(segments[1])
-    if (node === undefined) throw httpError(404, '这份笔记不存在。')
-    if (!isEditableNoteNode(node)) throw httpError(415, '该文件暂不支持在会话侧栏中预览。')
-    if (node.size > MAX_ACTIVITY_NOTE_BYTES) throw httpError(413, '这份笔记较大，请在完整工作区中打开。')
+    if (source !== mentions?.sourceKey()) throw httpError(409, '知识库连接已切换，请重新打开笔记。')
+    assertPreviewable(node)
+    if (revisionOnly) return sendJson(res, 200, { version: node.version, updatedAt: node.updatedAt })
     const note = await provider.readNote(node.id)
+    if (source !== mentions?.sourceKey()) throw httpError(409, '知识库连接已切换，请重新打开笔记。')
+    assertPreviewable(note.node)
     return sendJson(res, 200, { node: note.node, content: Buffer.from(note.content).toString('utf8') })
   }
 
@@ -124,14 +128,22 @@ async function dispatch(req: IncomingMessage, res: ServerResponse, provider: Kno
       limit: integerParam(url, 'limit', 60, 1, 100),
     }))
   }
-  if (segments[0] === 'documents' && segments[1] !== undefined && segments.length === 2) {
-    const document = await provider.getDocument(segments[1])
-    if (document === undefined || !mounts.some(mount => mount.knowledgeBaseId === document.knowledgeBaseId)) {
+  if (segments[0] === 'documents' && segments[1] !== undefined && (segments.length === 2 || revisionOnly)) {
+    if (!mounts.length) throw httpError(404, '当前会话没有挂载这份知识文档。')
+    const document = revisionOnly ? await provider.getDocumentRevision(segments[1]) : await provider.getDocument(segments[1])
+    if (source !== mentions?.sourceKey() || !document || !mounts.some(mount => mount.knowledgeBaseId === document.knowledgeBaseId)) {
       throw httpError(404, '当前会话没有挂载这份知识文档。')
     }
+    if (revisionOnly) return sendJson(res, 200, { version: document.contentHash, updatedAt: document.updatedAt })
     return sendJson(res, 200, document)
   }
   throw httpError(404, '知识侧栏接口不存在。')
+}
+
+function assertPreviewable(node: NoteNode | undefined): asserts node is NoteNode {
+  if (!node) throw httpError(404, '这份笔记不存在。')
+  if (!isEditableNoteNode(node)) throw httpError(415, '该文件暂不支持在会话侧栏中预览。')
+  if (node.size > MAX_ACTIVITY_NOTE_BYTES) throw httpError(413, '这份笔记较大，请在完整工作区中打开。')
 }
 
 function integerParam(url: URL, name: string, fallback: number, min: number, max: number): number {
@@ -143,8 +155,10 @@ function integerParam(url: URL, name: string, fallback: number, min: number, max
 }
 
 function sendError(res: ServerResponse, error: unknown): void {
-  const status = error !== null && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number'
+  const code = error !== null && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number'
     ? (error as { status: number }).status : 500
+  // A remote timeout or transport failure has status 0, which is not an HTTP status.
+  const status = Number.isInteger(code) && code >= 400 && code <= 599 ? code : 500
   const message = status >= 500 ? '读取知识侧栏失败，请稍后重试。' : error instanceof Error ? error.message : '知识侧栏请求无效。'
   sendJson(res, status, { error: message, code: `HTTP_${status}` })
 }

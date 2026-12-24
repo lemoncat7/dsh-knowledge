@@ -20,6 +20,7 @@ import {
   loadMountedKnowledge,
 } from './knowledge-activity-api.js'
 import type { KnowledgeActivityController } from './knowledge-activity-controller.js'
+import { useActivityReader } from './knowledge-activity-reader.js'
 import { KnowledgeActivityNotes } from './knowledge-activity-notes.js'
 import { KnowledgeActivityMarkdown } from './knowledge-activity-markdown.js'
 import { KnowledgeActivityScope } from './knowledge-activity-scope.js'
@@ -40,13 +41,11 @@ export function KnowledgeActivityPanel(
   const [selectedBaseId, setSelectedBaseId] = useState(initial.knowledgeBaseId)
   const [selectedDocumentId, setSelectedDocumentId] = useState(initial.documentId)
   const [documents, setDocuments] = useState<KnowledgeDocumentSummary[]>([])
-  const [documentValue, setDocumentValue] = useState<KnowledgeDocument>()
+  const reader = useActivityReader(sessionId, projectId, mode === 'knowledge' ? selectedDocumentId : undefined, loadKnowledgeDocument)
   const [queryInput, setQueryInput] = useState('')
   const [query, setQuery] = useState('')
   const [mountState, setMountState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [listState, setListState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
-  const [documentState, setDocumentState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
-  const [documentRefresh, setDocumentRefresh] = useState(0)
   const [error, setError] = useState('')
   const [nextCursor, setNextCursor] = useState<string>()
   const indexRequest = useRef(new LatestRequest())
@@ -69,10 +68,7 @@ export function KnowledgeActivityPanel(
         documentId: selected === current.knowledgeBaseId ? current.documentId : undefined,
       })
       setSelectedBaseId(selected)
-      if (selected !== current.knowledgeBaseId) {
-        setSelectedDocumentId(undefined)
-        setDocumentValue(undefined)
-      }
+      if (selected !== current.knowledgeBaseId) setSelectedDocumentId(undefined)
       setMountState('ready')
     } catch (reason) {
       if (signal?.aborted) return
@@ -121,36 +117,9 @@ export function KnowledgeActivityPanel(
     return () => { indexRequest.current.cancel() }
   }, [loadIndex])
 
-  useEffect(() => {
-    if (selectedDocumentId === undefined) {
-      setDocumentValue(undefined)
-      setDocumentState('idle')
-      return
-    }
-    const controller = new AbortController()
-    setDocumentState('loading')
-    setError('')
-    void loadKnowledgeDocument({
-      id: selectedDocumentId,
-      sessionId,
-      ...projectId === undefined ? {} : { projectId },
-      signal: controller.signal,
-    }).then(value => {
-      if (controller.signal.aborted) return
-      setDocumentValue(value)
-      setDocumentState('ready')
-    }).catch(reason => {
-      if (controller.signal.aborted) return
-      setDocumentState('error')
-      setError(message(reason))
-    })
-    return () => { controller.abort() }
-  }, [documentRefresh, projectId, selectedDocumentId, sessionId])
-
   const selectBase = (knowledgeBaseId: string): void => {
     setSelectedBaseId(knowledgeBaseId)
     setSelectedDocumentId(undefined)
-    setDocumentValue(undefined)
     setQueryInput('')
     setQuery('')
     props.controller.select(sessionId, { mode: 'knowledge', knowledgeBaseId, documentId: undefined })
@@ -165,18 +134,21 @@ export function KnowledgeActivityPanel(
     })
   }
   const closeDocument = (): void => {
+    if (reader.value) {
+      const { content: _, ...summary } = reader.value
+      setDocuments(items => items.map(item => item.id === summary.id ? summary : item))
+    }
     setSelectedDocumentId(undefined)
-    setDocumentValue(undefined)
     props.controller.select(sessionId, {
       mode: 'knowledge',
       documentId: undefined,
       ...selectedBaseId === undefined ? {} : { knowledgeBaseId: selectedBaseId },
     })
+    if (reader.state === 'error') void refreshMounts()
   }
   const submitSearch = (event: FormEvent): void => {
     event.preventDefault()
     setSelectedDocumentId(undefined)
-    setDocumentValue(undefined)
     props.controller.select(sessionId, { documentId: undefined })
     setQuery(queryInput.trim())
   }
@@ -187,6 +159,7 @@ export function KnowledgeActivityPanel(
 
   const openWorkspace = (): void => {
     const noteId = props.controller.selection(sessionId).noteDocumentId
+    const documentValue = reader.value
     props.controller.openWorkspace(mode === 'notes'
       ? { view: 'notes', ...(noteId === undefined ? {} : { noteId }) }
       : documentValue === undefined ? undefined : {
@@ -245,13 +218,7 @@ export function KnowledgeActivityPanel(
                 </div>
               </>}
       </div>
-      : <DocumentReader
-        value={documentValue}
-        state={documentState}
-        error={error}
-        onBack={closeDocument}
-        onRetry={() => setDocumentRefresh(value => value + 1)}
-      />}
+      : <DocumentReader {...reader} onBack={closeDocument} />}
   </section>
 }
 
@@ -282,7 +249,8 @@ function DocumentRow({ document, baseName, onClick }: { document: KnowledgeDocum
   </button>
 }
 
-function DocumentReader({ value, state, error, onBack, onRetry }: {
+function DocumentReader({ value, state, error, offline, onBack, onRetry }: {
+  offline: boolean
   value: KnowledgeDocument | undefined
   state: 'idle' | 'loading' | 'ready' | 'error'
   error: string
@@ -293,7 +261,7 @@ function DocumentReader({ value, state, error, onBack, onRetry }: {
   return <div className="dsh-knowledge-activity-reader">
     <div className="dsh-knowledge-activity-reader-bar">
       <button type="button" className="dsh-knowledge-activity-back" onClick={onBack}><IconChevronLeftOutline14 size={14} />文档目录</button>
-      {value && <span>{formatDate(value.updatedAt)} 更新</span>}
+      {offline ? <span role="status">同步中断，正在重试…</span> : value && <span>{formatDate(value.updatedAt)} 更新</span>}
     </div>
     {state === 'loading' ? <ActivityState label="正在打开文档…" />
       : state === 'error' ? <ActivityError message={error} onRetry={onRetry} />

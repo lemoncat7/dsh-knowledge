@@ -29,6 +29,7 @@ import {
   type KnowledgeDraft,
   type KnowledgeEntry,
   type KnowledgeDocument,
+  type KnowledgeDocumentRevision,
   type KnowledgeDocumentIndexRequest,
   type KnowledgeDocumentIndexResult,
   type KnowledgeDocumentSummary,
@@ -423,6 +424,16 @@ export class LocalKnowledgeProvider implements KnowledgeProvider {
     await this.documentsReady
     const row = this.db.prepare('SELECT * FROM knowledge_documents WHERE id=?').get(id) as SqlRow | undefined
     return row === undefined ? undefined : rowToDocument(row)
+  }
+
+  async getDocumentRevision(id: string): Promise<KnowledgeDocumentRevision | undefined> {
+    this.assertOpen()
+    await this.documentsReady
+    // Read the same Markdown projection as getDocument, without loading its body.
+    return this.db.prepare(`
+      SELECT id, knowledge_base_id AS knowledgeBaseId, content_hash AS contentHash, updated_at AS updatedAt
+      FROM knowledge_documents WHERE id=?
+    `).get(id) as KnowledgeDocumentRevision | undefined
   }
 
   async listDocumentGroups(knowledgeBaseId: string): Promise<KnowledgeDocumentGroup[]> {

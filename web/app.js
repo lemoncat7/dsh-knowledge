@@ -1352,6 +1352,11 @@ function setSidebarWidth(width, shell, handle) {
   handle?.setAttribute('aria-valuenow', String(width))
 }
 
+// The host can resize the iframe across this breakpoint without a route change.
+// Release the drawer and resync inert/ARIA without remounting the editor.
+const compactSidebar = window.matchMedia('(max-width: 1120px), (hover: none) and (pointer: coarse) and (max-width: 1400px)')
+compactSidebar.addEventListener('change', () => setMenuOpen(false))
+
 function setMenuOpen(open) {
   state.menuOpen = open
   const shell = app.querySelector('.app-shell')
@@ -1377,18 +1382,19 @@ function applySidebarVisibility(shell, hidden) {
   const resizer = shell.querySelector(':scope > .app-sidebar-resizer')
   const main = shell.querySelector(':scope > .main')
   const toggle = shell.querySelector('.pane-toggle-button[data-pane="main"]')
-  const compact = window.matchMedia('(max-width: 1120px), (hover: none) and (pointer: coarse) and (max-width: 1400px)').matches
+  const compact = compactSidebar.matches
   const sidebarUnavailable = compact ? !state.menuOpen : hidden
+  const resizerUnavailable = compact || hidden
   sidebar?.toggleAttribute('inert', sidebarUnavailable)
-  resizer?.toggleAttribute('inert', hidden)
+  resizer?.toggleAttribute('inert', resizerUnavailable)
   main?.toggleAttribute('inert', compact && state.menuOpen)
   if (sidebar) {
     if (sidebarUnavailable) sidebar.setAttribute('aria-hidden', 'true')
     else sidebar.removeAttribute('aria-hidden')
   }
   if (resizer) {
-    resizer.tabIndex = hidden ? -1 : 0
-    if (hidden) resizer.setAttribute('aria-hidden', 'true')
+    resizer.tabIndex = resizerUnavailable ? -1 : 0
+    if (resizerUnavailable) resizer.setAttribute('aria-hidden', 'true')
     else resizer.removeAttribute('aria-hidden')
   }
   if (toggle) {

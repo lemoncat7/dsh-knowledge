@@ -22,6 +22,8 @@ const note = await provider.createNoteDocument('历史测试.md', null, '# 第�
 await provider.updateNoteContent(note.id, Buffer.from('# 第二版\n\n中间内容。'))
 await provider.updateNoteContent(note.id, Buffer.from('# 第三版\n\n当前内容。'))
 const server = createServer((req, res) => {
+  if (req.url === '/host') return res.writeHead(200, { 'content-type': 'text/html' })
+    .end('<iframe src="/knowledge/" style="width:960px;height:780px;border:0"></iframe>')
   const route = routes.find(r => req.url.split('?')[0] === r.path || req.url.startsWith(r.path + '/'))
   if (route) return void route.handler(req, res)
   res.writeHead(200, { 'content-type': 'application/json' }).end('{"providers":[]}')
@@ -218,6 +220,40 @@ try {
   const retryLoadedBox = await dialog.boundingBox()
   assert.ok(Math.abs(retryBox.height - retryLoadedBox.height) < 1)
   console.log('PASS: history failure retries in the same stable dialog without replaying entrance animation')
+
+  // The host releases the conversation sidebar after the workspace iframe starts rendering.
+  await page.setViewportSize({ width: 1440, height: 850 })
+  await page.goto(new URL('/host', base).href)
+  const workspace = page.frameLocator('iframe')
+  const resize = async width => {
+    await page.locator('iframe').evaluate((frame, width) => { frame.style.width = width + 'px' }, width)
+    await workspace.locator('.app-shell').evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  }
+  const sidebar = workspace.locator('.sidebar')
+  const main = workspace.locator('.main')
+  await workspace.locator('.app-shell[data-loading="false"]').waitFor()
+  assert.equal(await sidebar.evaluate(el => el.inert), true)
+  await resize(1280)
+  assert.equal(await sidebar.evaluate(el => el.inert), false, 'wide navigation must become interactive when the right sidebar closes')
+  for (const view of ['notes', 'entries', 'bases', 'worklog']) {
+    await workspace.locator(`[data-nav-view="${view}"]`).click()
+    await workspace.locator(`.app-shell[data-view="${view}"][data-loading="false"]`).waitFor()
+  }
+  await resize(960)
+  await workspace.locator('.mobile-menu').click()
+  assert.equal(await main.evaluate(el => el.inert), true)
+  await resize(1280)
+  assert.equal(await main.evaluate(el => el.inert), false, 'a dismissed drawer must release the workspace')
+  await workspace.locator('[data-pane="main"]').click()
+  await resize(960)
+  assert.equal(await workspace.locator('.mobile-menu').getAttribute('aria-expanded'), 'false')
+  await workspace.locator('.mobile-menu').click()
+  await workspace.locator('[data-nav-view="entries"]').click()
+  await resize(1280)
+  assert.equal(await sidebar.evaluate(el => el.inert), true, 'keep the user’s desktop sidebar preference')
+  await workspace.locator('[data-pane="main"]').click()
+  assert.equal(await sidebar.evaluate(el => el.inert), false)
+  console.log('PASS: iframe navigation remains usable across desktop and drawer widths')
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ verified: true, browserErrors: 0, screenshots: root }))
 } finally {

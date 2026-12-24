@@ -13,6 +13,7 @@ import type {
   KnowledgeDraft,
   KnowledgeEntry,
   KnowledgeDocument,
+  KnowledgeDocumentRevision,
   KnowledgeDocumentIndexRequest,
   KnowledgeDocumentIndexResult,
   KnowledgeStats,
@@ -153,8 +154,19 @@ export class RemoteKnowledgeProvider implements KnowledgeProvider {
   }
 
   async getDocument(id: string, signal?: AbortSignal): Promise<KnowledgeDocument | undefined> {
+    return this.readDocument<KnowledgeDocument>(id, '', signal)
+  }
+
+  async getDocumentRevision(id: string, signal?: AbortSignal): Promise<KnowledgeDocumentRevision | undefined> {
+    // Older central servers ignore the query and return the full projection.
+    const value = await this.readDocument<KnowledgeDocumentRevision>(id, '?revision=1', signal)
+    if (!value) return undefined
+    return { id: value.id, knowledgeBaseId: value.knowledgeBaseId, contentHash: value.contentHash, updatedAt: value.updatedAt }
+  }
+
+  private async readDocument<T>(id: string, query: string, signal?: AbortSignal): Promise<T | undefined> {
     try {
-      return await this.request<KnowledgeDocument>(`documents/${encodeURIComponent(id)}`, { signal })
+      return await this.request<T>(`documents/${encodeURIComponent(id)}${query}`, { signal })
     } catch (error) {
       if (error instanceof RemoteProviderError && error.status === 404) return undefined
       throw error

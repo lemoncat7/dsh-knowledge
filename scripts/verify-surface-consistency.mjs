@@ -7,6 +7,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { knowledgeDesignCss } from '../lib/design-tokens.js'
+import { LocalKnowledgeProvider } from '../lib/local-provider.js'
+import { registerKnowledgeActivityControl } from '../lib/activity-control.js'
+import { registerKnowledgeNoteTools } from '../lib/note-tools.js'
+import { KnowledgeNoteHandleCodec } from '../lib/note-reference-handle.js'
+import { KnowledgeHandleCodec } from '../lib/retrieval.js'
 import { Store } from '../worklog/store.js'
 import { handler } from '../worklog/http.js'
 import { dayOf } from '../worklog/domain.js'
@@ -42,9 +47,10 @@ const css = knowledgeDesignCss() + (await Promise.all(['src/client.css','src/kno
   #sidebar{width:min(360px,100vw);height:calc(100dvh - 44px);margin-left:auto}
   .knowledge-worklog{height:calc(100dvh - 44px)}
 `
-const doc = { id:'doc', knowledgeBaseId:'base-a', relPath:'设计规范/界面一致性.md', title:'知识库界面规范与交互检查清单——包含很长的文件名用于测试完整名称', documentState:'resolved', updatedAt:'2026-10-16T00:00:00Z', group:'设计规范', content:'# 界面规范\n\n## 按钮\n\n' + '按钮和选项保持一致。\n\n'.repeat(40) + '## 动效\n\n短过渡。\n\n### 动效\n\n重复标题也能独立定位。' }
+const doc = { id:'doc', contentHash:'fixture', knowledgeBaseId:'base-a', relPath:'设计规范/界面一致性.md', title:'知识库界面规范与交互检查清单——包含很长的文件名用于测试完整名称', documentState:'resolved', updatedAt:'2026-10-16T00:00:00Z', group:'设计规范', content:'# 界面规范\n\n## 按钮\n\n' + '按钮和选项保持一致。\n\n'.repeat(40) + '## 动效\n\n短过渡。\n\n### 动效\n\n重复标题也能独立定位。' }
 const note = {id:'note',parentId:null,kind:'document',name:'很长的笔记文档名称——记录设计规范与按钮和菜单的交互检查.md',mediaType:'text/markdown',editable:true,size:1234,version:1,updatedAt:doc.updatedAt}
 const mounts = ['a','b'].map((key,i)=>({knowledgeBaseId:`base-${key}`,enabled:true,inheritedFrom:i?'session':'project',base:{id:`base-${key}`,name:i?'团队知识库':'产品设计与交互规范知识库'}}))
+let activity, notifyWriteback
 const server = createServer(async (req,res)=>{
   const url=new URL(req.url,'http://localhost')
   const json=data=>res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(data))
@@ -52,6 +58,14 @@ const server = createServer(async (req,res)=>{
   if(url.pathname==='/fixture.css') return res.writeHead(200,{'content-type':'text/css'}).end(css)
   if(url.pathname==='/worklog-control/v1/collector-state') return json({remote:false})
   if(url.pathname.startsWith('/worklog-control/')) return serveWorklog(req,res)
+  if(url.pathname.endsWith('/writeback-changes')) {
+    if(!activity) return res.writeHead(409).end()
+    if(!url.searchParams.get('since')) return json({revision:'1'})
+    notifyWriteback = () => json({revision:'2'})
+    return
+  }
+  if(activity && url.pathname.startsWith('/knowledge-control/v1/activity/')) return activity.handler(req,res)
+  if(url.pathname.endsWith('/revision')) return json({version:url.pathname.includes('/notes/')?note.version:doc.contentHash,updatedAt:doc.updatedAt})
   if(url.pathname.endsWith('/activity/mounts')) return json(mounts)
   if(url.pathname.endsWith('/activity/documents')) return json({items:[doc],total:1})
   if(url.pathname.endsWith('/activity/documents/doc')) return json(doc)
@@ -126,6 +140,7 @@ try {
     await page.getByRole('button',{name:'知识文档',exact:true}).click()
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
   }
+  await verifyLiveReader(page)
   await page.getByRole('button',{name:'日报测试',exact:true}).click()
   await page.getByRole('button',{name:'补记一条',exact:true}).waitFor()
   for(const [width,height,scheme] of [[1280,850,'light'],[390,844,'dark'],[812,375,'dark']]) {
@@ -168,3 +183,92 @@ try {
   assert.deepEqual(errors,[])
   console.log(`PASS: real sidebar knowledge/notes, keyboard select, long titles/status, React worklog settings/edit/notes, fixed actions/form submit, light/dark/landscape/reduced motion. Screenshots: ${root}`)
 } finally {await browser.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));store.close()}
+
+async function verifyLiveReader(page) {
+  const provider = new LocalKnowledgeProvider(join(root, 'reader.sqlite'))
+  registerKnowledgeActivityControl({webServer:{register(route){activity = route; return () => {}}}}, provider)
+  const markdown = page.locator('.dsh-knowledge-activity-markdown')
+  const row = page.locator('.dsh-knowledge-activity-row').first()
+  const reads = []
+  const record = request => {
+    const path = new URL(request.url()).pathname
+    if (path.includes('/activity/')) reads.push(path)
+  }
+  page.on('request', record)
+  try {
+    const mount = await provider.upsertMount({ targetKind:'session', targetId:'fixture', knowledgeBaseId:'default',
+      enabled:true, recallEnabled:true, writeMode:'direct', includeTags:[], excludeTags:[], extractionInstructions:'' })
+    const draft = { knowledgeBaseId:'default', group:'测试', title:'同步验证', body:'## 开头\n\n' + '阅读位置。\n\n'.repeat(60),
+      type:'fact', tags:[], scope:{kind:'global'}, confidence:.9 }
+    const entry = await provider.create(draft)
+    const savedNote = await provider.createNoteDocument('笔记同步', null, '# 笔记原文')
+    await page.reload()
+    await page.locator('.dsh-knowledge-activity-group-toggle').first().click()
+    await row.click()
+    await markdown.waitFor()
+    await page.getByRole('button',{name:'收起大纲'}).click()
+    await markdown.evaluate(el => { el.scrollTop = 270; window.reader = el })
+    await page.waitForTimeout(2200)
+    assert.ok(reads.some(path => path.endsWith('/revision')))
+    assert.equal(reads.filter(path => path.endsWith(entry.id)).length, 1, 'unchanged revisions do not refetch the body')
+    await provider.update(entry.id, {...draft, body:draft.body + '## 回写的新章节\n\n新增正文'})
+    notifyWriteback()
+    await markdown.getByText('新增正文').waitFor({timeout:1500})
+    assert.ok(await markdown.evaluate(el => el === window.reader && el.scrollTop === 270))
+    await page.getByRole('button',{name:'展开大纲'}).click()
+    await page.getByRole('navigation',{name:'文档大纲'}).getByText('回写的新章节').waitFor()
+    await provider.deleteMount(mount.id)
+    await page.getByText('当前会话没有挂载这份知识文档。').waitFor({timeout:5000})
+    assert.equal(await markdown.count(), 0, 'revoke the preview after unmount')
+    await page.getByRole('button',{name:'笔记文档',exact:true}).click()
+    await row.click()
+    await markdown.getByText('笔记原文').waitFor()
+    const tools = new Map()
+    const codec = new KnowledgeNoteHandleCodec(Buffer.alloc(32, 1))
+    registerKnowledgeNoteTools({ tools: { register(tool) { tools.set(tool.name, tool) } } },
+      provider, codec, new KnowledgeHandleCodec(Buffer.alloc(32, 2)))
+    const session = { id:'fixture', header:{}, snapshotEvents:() => [
+      {type:'turn/start',seq:0,data:{turn:1}},
+      {type:'user/message',seq:1,data:{id:'user-1',role:'user',content:[{type:'text',text:'请修改笔记同步这篇笔记'}],source:{kind:'user'}}},
+    ] }
+    await tools.get('knowledge_note_update').execute({
+      noteHandle:codec.encode(session.id, savedNote.id), operation:'replace_content',
+      expectedVersion:savedNote.version, value:'# 新版标题\n\nAI 修改后的正文',
+    }, {agent:{session}, signal:new AbortController().signal})
+    await markdown.getByText('AI 修改后的正文').waitFor({timeout:5000})
+    await page.getByRole('navigation',{name:'文档大纲'}).getByText('新版标题').waitFor()
+    await page.context().setOffline(true)
+    await page.getByText('同步中断，正在重试…').waitFor({timeout:5000})
+    assert.match(await markdown.innerText(), /AI 修改后的正文/)
+    await provider.updateNoteContent(savedNote.id, Buffer.from('# 恢复后的笔记'))
+    await page.context().setOffline(false)
+    await markdown.getByText('恢复后的笔记').waitFor({timeout:5000})
+    // Hold the next body, then navigate away before the response arrives.
+    let release, entered
+    const hold = new Promise(resolve => { release = resolve })
+    const pending = new Promise(resolve => { entered = resolve })
+    const content = `**/notes/${savedNote.id}/content?*`
+    await page.route(content, async route => {
+      const response = await route.fetch()
+      entered()
+      await hold
+      await route.fulfill({response}).catch(() => {})
+    })
+    await provider.updateNoteContent(savedNote.id, Buffer.from('# 迟到的旧请求'))
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await Promise.race([pending, new Promise((_,reject) => setTimeout(() => reject(Error('note reload never started')), 5000).unref())])
+    await page.getByRole('button',{name:'笔记目录',exact:true}).click()
+    release()
+    await page.unroute(content)
+    const count = reads.length
+    await page.waitForTimeout(2200)
+    assert.equal(await markdown.count(), 0, 'a delayed body cannot reopen the closed reader')
+    assert.equal(reads.length, count, 'leaving the reader stops all checks')
+    console.log('PASS: live writeback, outline/scroll retention, mount revocation, note edits, reconnect and cleanup')
+  } finally {
+    page.off('request', record)
+    await page.context().setOffline(false)
+    activity = undefined
+    await provider.close()
+  }
+}

@@ -99,6 +99,7 @@ test('activity control exposes only mounted documents to the conversation panel'
       return { items: [{ ...document, content: undefined }].map(({ content, ...item }) => item), total: 1 }
     },
     async getDocument(id) { return id === document.id ? document : { ...document, id, knowledgeBaseId: 'base-secret' } },
+    async getDocumentRevision(id) { return this.getDocument(id) },
   })
   t.after(server.close)
   const headers = { 'x-dsh-knowledge-client': 'conversation-web' }
@@ -116,6 +117,10 @@ test('activity control exposes only mounted documents to the conversation panel'
   const readable = await fetch(`${server.url}/documents/document-a?${scope}`, { headers })
   assert.equal(readable.status, 200)
   assert.equal((await readable.json()).content, document.content)
+  const revision = `${server.url}/documents/document-a/revision?${scope}`
+  assert.equal((await fetch(revision)).status, 401)
+  assert.deepEqual(await (await fetch(revision, { headers })).json(), { version: document.contentHash, updatedAt: document.updatedAt })
+  assert.equal((await fetch(`${server.url}/documents/document-secret/revision?${scope}`, { headers })).status, 404)
   assert.equal((await fetch(`${server.url}/documents/document-secret?${scope}`, { headers })).status, 404)
   assert.equal((await fetch(`${server.url}/documents/document-a?${scope}`, { method: 'POST', headers })).status, 405)
   assert.equal((await fetch(`${server.url}/mounts?${scope}`, {
@@ -125,6 +130,7 @@ test('activity control exposes only mounted documents to the conversation panel'
 
 test('activity control browses and reads notes without widening its read-only boundary', async (t) => {
   let resolvedMounts = false
+  let reads = 0
   const server = await activityServer({
     async resolveMounts() { resolvedMounts = true; return [] },
     async listNotes(request) {
@@ -132,7 +138,7 @@ test('activity control browses and reads notes without widening its read-only bo
       return [note]
     },
     async getNote(id) { return id === note.id ? note : undefined },
-    async readNote() { return { node: note, content: Buffer.from('# 设计记录\n\n正文') } },
+    async readNote() { reads++; return { node: note, content: Buffer.from('# 设计记录\n\n正文') } },
   })
   t.after(server.close)
   const headers = { 'x-dsh-knowledge-client': 'conversation-web' }
@@ -142,9 +148,37 @@ test('activity control browses and reads notes without widening its read-only bo
   assert.equal(index[0].name, note.name)
   assert.equal(resolvedMounts, false)
 
+  const revision = `${server.url}/notes/${note.id}/revision?${scope}`
+  assert.deepEqual(await (await fetch(revision, { headers })).json(), { version: note.version, updatedAt: note.updatedAt })
+  assert.equal((await fetch(revision, { method: 'POST', headers })).status, 405)
+  assert.equal(reads, 0)
   const content = await (await fetch(`${server.url}/notes/${note.id}/content?${scope}`, { headers })).json()
   assert.equal(content.content, '# 设计记录\n\n正文')
   assert.equal((await fetch(`${server.url}/notes/${note.id}/content?${scope}`, { method: 'POST', headers })).status, 405)
+})
+
+test('sidebar revision checks enforce preview limits and recover from upstream network errors', async t => {
+  let current
+  const server = await activityServer({
+    async getNote() {
+      if (current === 'offline') throw Object.assign(new Error('private upstream detail'), { status: 0 })
+      return current
+    },
+    async readNote() { assert.fail('revision checks must not load note contents') },
+  })
+  t.after(server.close)
+  const check = () => fetch(`${server.url}/notes/${note.id}/revision?sessionId=session-a`, { headers: { 'x-dsh-knowledge-client': 'conversation-web' } })
+  assert.equal((await check()).status, 404)
+  current = { ...note, size: 2 * 1024 * 1024 + 1 }
+  assert.equal((await check()).status, 413)
+  current = { ...note, kind: 'folder' }
+  assert.equal((await check()).status, 415)
+  current = 'offline'
+  const offline = await check()
+  assert.equal(offline.status, 500)
+  assert.doesNotMatch(await offline.text(), /private upstream/)
+  current = note
+  assert.equal((await check()).status, 200)
 })
 
 test('activity control never falls back to all documents when a session has no mounts', async (t) => {
