@@ -1,0 +1,1 @@
+{"version":3,"file":"note-store-schema.d.ts","sourceRoot":"","sources":["../../src/notes/note-store-schema.ts"],"names":[],"mappings":"AAEA,OAAO,KAAK,EAAE,YAAY,EAAE,MAAM,aAAa,CAAA;AAI/C,MAAM,WAAW,oBAAoB;IAAG,QAAQ,CAAC,WAAW,EAAE,MAAM,CAAC;IAAC,QAAQ,CAAC,YAAY,EAAE,MAAM,CAAA;CAAE;AAErG,6GAA6G;AAC7G,wBAAgB,YAAY,CAAC,EAAE,EAAE,YAAY,EAAE,KAAK,EAAE,oBAAoB,GAAG,IAAI,CAiDhF"}

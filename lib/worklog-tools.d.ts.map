@@ -1,0 +1,1 @@
+{"version":3,"file":"worklog-tools.d.ts","sourceRoot":"","sources":["../src/worklog-tools.ts"],"names":[],"mappings":"AAAA,OAAO,KAAK,EAAE,kBAAkB,EAAE,MAAM,cAAc,CAAA;AACtD,OAAO,KAAK,EAAE,cAAc,EAAE,MAAM,sBAAsB,CAAA;AAE1D,wBAAgB,YAAY,CAAC,IAAI,CAAC,EAAE,cAAc,CAAC,MAAM,CAAC,GAAG,kBAAkB,EAAE,CA4BhF"}

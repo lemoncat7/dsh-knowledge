@@ -100,7 +100,6 @@
   "scripts": {
     "build": "node --check web/app.js && tsc -p tsconfig.json && node scripts/build-client.mjs",
     "clean": "node -e \"require('node:fs').rmSync('lib', { recursive: true, force: true })\"",
-    "prepare": "npm run clean && npm run build",
     "test": "npm run build && node --test test/*.test.mjs",
     "eval:retrieval": "npm run build && node scripts/evaluate-retrieval.mjs",
     "pack:check": "npm pack --dry-run"
