@@ -168,12 +168,21 @@ export class WikiProviderBridge {
       try { bytes = (await store.page(page.pageId)).bytes } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue; throw e }
       const parsed = parseWikiMarkdown(bytes)
       const observedHash = wikiHash(bytes)
+      // The registration can be older than the derived rows when the workspace is restored from a
+      // backup while the database is not. Recorded versions are append-only: never re-index a
+      // version number that already exists in knowledge_versions, continue after the highest one.
+      const recorded = this.db.prepare('SELECT MAX(version) AS maxVersion FROM knowledge_versions WHERE knowledge_id=?').get(page.entryId) as { maxVersion: number | null } | undefined
+      const recordedMax = recorded?.maxVersion == null ? 0 : Number(recorded.maxVersion)
+      const regressed = recordedMax > page.version
+      if (regressed) page.version = recordedMax
       if (page.fileSha256 !== observedHash) {
         if (!options.acceptExternal) throw new Error('WIKI_EXTERNAL_EDIT_DURING_INDEX_FINALIZATION')
         page.fileSha256 = observedHash; page.version++; metadataChanged = true
         // The page bytes are accepted as they are; the registration only records whether they need metadata repair.
         if (parsed.salvage) page.metadataRepair = parsed.salvage
         else delete page.metadataRepair
+      } else if (regressed) {
+        page.version++; metadataChanged = true
       }
       if (!parsed.title || !parsed.body.trim() || parsed.body.length > 50_000) throw new Error('WIKI_PAGE_NOT_INDEXABLE')
       prepared.push({ page, draft: normalizeDraft({ knowledgeBaseId: kbId, title: parsed.title, body: parsed.body,
