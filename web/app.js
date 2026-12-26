@@ -583,8 +583,16 @@ async function loadDocuments(signal, onPhase = () => {}) {
     view.documentId = ''
     view.editor = null
   }
+  // With exactly one mounted base, show its directory right away instead of
+  // leaving the only base row collapsed. Multiple bases stay collapsed.
+  if (!view.documentId && availableBaseIds.size === 1) {
+    const only = [...availableBaseIds][0]
+    view.knowledgeBaseId = only
+    view.expandedBases.add(only)
+    await loadDocumentPage(workspace, only, { signal })
+  }
   // Only an explicit document link/previous selection opens content. A plain
-  // launcher visit leaves every base collapsed and requests no document index.
+  // launcher visit leaves multiple base rows collapsed and requests no index.
   if (!view.documentId) return
   if (view.editor?.id === view.documentId) return
   if (view.knowledgeBaseId) {
@@ -670,10 +678,9 @@ function mergeDocumentSummaries(workspace, items, knowledgeBaseId, reset) {
   for (const item of items) {
     merged.set(item.id, item)
     const key = JSON.stringify([knowledgeBaseId, item.group || ''])
-    if (!workspace.view.knownGroups.has(key)) {
-      workspace.view.knownGroups.add(key)
-      workspace.view.collapsedGroups.add(key)
-    }
+    workspace.view.knownGroups.add(key)
+    // Groups are collapsible but start expanded so loaded documents are visible
+    // immediately; only an explicit user collapse adds the key to collapsedGroups.
     if (item.id === workspace.view.documentId) workspace.view.collapsedGroups.delete(key)
   }
   setDocumentWorkspaceDocuments(workspace, [...merged.values()])
@@ -1613,7 +1620,10 @@ async function openKnowledgeBaseDocuments(base) {
   }
   state.knowledgeBaseView = 'detail'
   detail.error = ''
+  detail.view.expandedBases.add(base.id)
   renderShell()
+  await loadDocumentPage(libraryDocumentWorkspace(), base.id, { reset: true })
+  if (state.libraryDetail.view === detail.view) renderShell()
   window.requestAnimationFrame(() => document.querySelector('.library-detail-back')?.focus())
 }
 
